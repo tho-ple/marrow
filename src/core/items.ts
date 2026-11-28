@@ -1,5 +1,5 @@
 import type { StatusFile } from './status';
-import { DONE } from './workflow';
+import { DONE } from './flow';
 import { parseTask, type LogEntry } from './task';
 import { stepName } from './sessions';
 

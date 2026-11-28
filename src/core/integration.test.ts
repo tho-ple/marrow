@@ -11,7 +11,6 @@ import { nodeFs } from './nodeFs';
 import { commitAll, pendingChanges, repoDiff } from './git';
 import { Store, type FsAdapter } from './store';
 import { refId } from './items';
-import { autoRunner } from './autoRun';
 import { runCli } from '../cli/cli';
 
 const refIdOf = (repo: string, key: string) => refId({ repo, key });
@@ -224,8 +223,8 @@ describe('store', () => {
     const store = new Store(nodeFs, data);
     stores.push(store);
     await store.load();
-    await store.intake({ text: 'AB-1 One', repo, track: 'feature', branch: 'main', base: 'main' });
-    await store.intake({ text: 'AB-2 Two', repo, track: 'feature', branch: 'other', base: 'main' });
+    await store.intake({ text: 'AB-1 One', repo, branch: 'main', base: 'main' });
+    await store.intake({ text: 'AB-2 Two', repo, branch: 'other', base: 'main' });
     await store.cancel(refIdOf(repo, 'AB-2'));
     store.watch();
     const changed = new Promise<void>((resolve) => store.on((e) => e.kind === 'changed' && resolve()));
@@ -242,13 +241,13 @@ describe('store', () => {
     expect(after.items.map((i: { key: string }) => i.key)).toEqual(['AB-2']);
   });
 
-  it('offers "phase done too?" when a work item’s step ends, archives an ad-hoc session when it ends', async () => {
+  it('tells when a work item’s session ends, archives an ad-hoc session when it ends', async () => {
     const data = tmp('steps');
     const repo = tmp('steps-repo');
     const store = new Store(nodeFs, data);
     stores.push(store);
     await store.load();
-    await store.intake({ text: 'AB-5 Thing', repo, track: 'feature', branch: 'main', base: 'main' });
+    await store.intake({ text: 'AB-5 Thing', repo, branch: 'main', base: 'main' });
     store.watch();
     const ended: string[] = [];
     store.on((e) => e.kind === 'step-ended' && ended.push(e.session));
@@ -274,7 +273,7 @@ describe('store', () => {
     expect(detail?.steps.map((s) => [s.session, s.live])).toEqual([['item-step', false]]);
   });
 
-  it('creates the work item files from pasted Jira text with the track I picked', async () => {
+  it('creates the work item files from pasted Jira text, starting in spec (FLOW-1)', async () => {
     const data = tmp('intake-data');
     const repo = tmp('intake-repo');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
@@ -289,67 +288,93 @@ describe('store', () => {
       '- A button "Export" on the orders page',
       '- The file has one row per order',
     ].join('\n');
-    const r = await store.intake({ text: jira, repo, track: 'bug', branch: 'feature/x', base: 'main' });
+    const r = await store.intake({ text: jira, repo, branch: 'feature/x', base: 'main' });
     expect(r.ok).toBe(true);
     const dir = path.join(repo, '.work', 'SHOP-42');
     const ticket = readFileSync(path.join(dir, 'ticket.md'), 'utf8');
     expect(ticket).toContain('# SHOP-42: Export orders as CSV');
     expect(ticket).toContain('- The file has one row per order');
     const task = readFileSync(path.join(dir, 'task.md'), 'utf8');
-    expect(task).toMatch(/key: SHOP-42\ntitle: Export orders as CSV\ntrack: bug\nphase: reproduce\n/);
+    expect(task).toMatch(/key: SHOP-42\ntitle: Export orders as CSV\nphase: spec\n/);
+    expect(task).not.toMatch(/track:/);
+    expect(store.view(new Set()).items[0].next).toMatchObject({ kind: 'skill', command: '/spec SHOP-42' });
     expect(task).toContain(`repo: ${repo}`);
     expect(store.view(new Set()).items.map((c) => c.key)).toEqual(['SHOP-42']);
 
     const second = ['ABC-7', 'Title on its own line', 'AC:', '1. first', '2. second'].join('\n');
-    await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' });
+    await store.intake({ text: second, repo, branch: 'main', base: 'main' });
     expect(readFileSync(path.join(repo, '.work', 'ABC-7', 'ticket.md'), 'utf8')).toMatch(/# ABC-7: Title on its own line[\s\S]*- first\n- second/);
-    expect((await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' })).ok).toBe(false);
+    expect((await store.intake({ text: second, repo, branch: 'main', base: 'main' })).ok).toBe(false);
   });
 
-  it('keeps a log line a skill just wrote to task.md when I mark the phase done right after', async () => {
+  it('keeps a log line a skill just wrote to task.md when I ok the spec right after', async () => {
     const data = tmp('skilllog-data');
     const repo = tmp('skilllog-repo');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
     await store.load();
-    await store.intake({ text: 'SHOP-9: Refunds', repo, track: 'feature', branch: 'main', base: 'main' });
+    await store.intake({ text: 'SHOP-9: Refunds', repo, branch: 'main', base: 'main' });
     const file = path.join(repo, '.work', 'SHOP-9', 'task.md');
     // A skill appends its line; the watcher hasn't told the store yet.
     writeFileSync(file, readFileSync(file, 'utf8').trimEnd() + '\n- 2026-11-28 09:00 · spec · draft written · waiting for my ok\n');
     expect(await store.phaseDone(refIdOf(repo, 'SHOP-9'))).toBe(true);
     const task = readFileSync(file, 'utf8');
     expect(task).toContain('spec · draft written · waiting for my ok');
-    expect(task).toMatch(/phase: arch-gate/);
-    expect(task.indexOf('draft written')).toBeLessThan(task.indexOf('spec · done → arch-gate'));
+    expect(task).toMatch(/phase: work/);
+    expect(task.indexOf('draft written')).toBeLessThan(task.indexOf('spec · ok → work'));
     store.close();
   });
 
-  it('passes the arch gate without Claude for a small spec, and leaves a big one to the skill', async () => {
-    const data = tmp('auto-data');
-    const repo = tmp('auto-repo');
+  it('spec ok moves to work with a plain prompt, done needs nothing but the spec, old phases load as work (FLOW-2..4)', async () => {
+    const data = tmp('flow-data');
+    const repo = tmp('flow-repo');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
-    store.setAutoRunner(autoRunner());
     await store.load();
-    for (const key of ['SHOP-10', 'SHOP-11']) await store.intake({ text: `${key}: Export`, repo, track: 'feature', branch: 'main', base: 'main' });
-    const small = '- **EXP-1** Downloads a CSV. Done when: one row per order.\n';
-    const big = small + '- **EXP-2** Orders are kept in a new table. Done when: it survives a restart.\n';
-    writeFileSync(path.join(repo, '.work', 'SHOP-10', 'spec.md'), small);
-    writeFileSync(path.join(repo, '.work', 'SHOP-11', 'spec.md'), big);
+    await store.intake({ text: 'SHOP-10: Export', repo, branch: 'main', base: 'main' });
+    const id = refIdOf(repo, 'SHOP-10');
+    const dir = path.join(repo, '.work', 'SHOP-10');
+    writeFileSync(path.join(dir, 'spec.md'), '- **EXP-1** Downloads a CSV. Done when: one row per order.\n');
+    const item = () => store.view(new Set()).items.find((i) => i.id === id)!;
+    expect(item()).toMatchObject({ phase: 'spec', phases: ['spec', 'work'] });
 
-    await store.phaseDone(refIdOf(repo, 'SHOP-10'));
-    const passed = readFileSync(path.join(repo, '.work', 'SHOP-10', 'task.md'), 'utf8');
-    expect(passed).toMatch(/phase: testplan/);
-    expect(passed).toMatch(/· arch-gate · auto-passed → testplan · small spec \(1 requirements/);
-    expect(readFileSync(path.join(repo, '.work', 'SHOP-10', 'arch-gate.md'), 'utf8')).toMatch(/\*\*Level:\*\* none/);
+    expect(await store.phaseDone(id)).toBe(true);
+    expect(item().phase).toBe('work');
+    expect(item().next).toEqual({ kind: 'prompt', phase: 'work', command: 'Work on SHOP-10: build it from .work/SHOP-10/spec.md.', label: 'work: up to the agent' });
+    expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/phase: work[\s\S]*· spec · ok → work/);
 
-    await store.phaseDone(refIdOf(repo, 'SHOP-11'));
-    const held = readFileSync(path.join(repo, '.work', 'SHOP-11', 'task.md'), 'utf8');
-    expect(held).toMatch(/phase: arch-gate/);
-    expect(held).toMatch(/· arch-gate · auto check · needs \/arch-gate: 1 signal word \(hard to undo\)/);
-    expect(existsSync(path.join(repo, '.work', 'SHOP-11', 'arch-gate.md'))).toBe(false);
+    // Nothing but spec.md (and the ticket and task.md) in the folder: done still works.
+    expect(await store.phaseDone(id)).toBe(true);
+    expect(item()).toMatchObject({ phase: 'done', canArchive: true });
+
+    // Items written under the old workflow.
+    for (const [key, phase] of [['OLD-1', 'testplan'], ['OLD-2', 'spec'], ['OLD-3', 'done'], ['OLD-4', 'reproduce']]) {
+      mkdirSync(path.join(repo, '.work', key), { recursive: true });
+      writeFileSync(path.join(repo, '.work', key, 'task.md'), `---\nkey: ${key}\ntitle: Old\ntrack: bug\nphase: ${phase}\nbranch: b-${key}\n---\n`);
+      await store.addExisting(repo, key, 'Old');
+    }
+    const phases = Object.fromEntries(store.view(new Set()).items.map((i) => [i.key, i.phase]));
+    expect(phases).toMatchObject({ 'OLD-1': 'work', 'OLD-2': 'spec', 'OLD-3': 'done', 'OLD-4': 'work' });
     store.close();
   });
 
-  it('cockpit-cli logs to task.md and checks a doc against its contract', async () => {
+  it('puts an idle session in In review while its item has a doc I have not read (VIEW-3)', async () => {
+    const data = tmp('review-data');
+    const repo = tmp('review-repo');
+    const store = new Store(nodeFs, data);
+    stores.push(store);
+    await store.load();
+    await store.intake({ text: 'REV-1 Thing', repo, branch: 'main', base: 'main' });
+    store.watch();
+    await runHook(JSON.stringify({ session_id: 'rev', hook_event_name: 'SessionStart', cwd: repo }), { COCKPIT_DATA: data, COCKPIT_TICKET: 'REV-1', COCKPIT_PHASE: 'work' });
+    await new Promise((r) => setTimeout(r, 400));
+    const lane = () => store.view(new Set()).cards.find((c) => c.session.id === 'rev')?.lane;
+    expect(lane()).toBe('idle');
+    store.setUnread(refIdOf(repo, 'REV-1'), true);
+    expect(lane()).toBe('in-review');
+    store.setUnread(refIdOf(repo, 'REV-1'), false);
+    expect(lane()).toBe('idle');
+  });
+
+  it('cockpit-cli logs to task.md and checks only the spec (DROP-1)', async () => {
     const repo = tmp('cli-repo');
     const dir = path.join(repo, '.work', 'K-1');
     mkdirSync(path.join(dir), { recursive: true });
@@ -361,9 +386,12 @@ describe('store', () => {
     expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/- 2026-11-28 08:00 · intake\n- 2026-11-28 09:05 · spec · draft written · waiting for my ok\n/);
 
     writeFileSync(path.join(dir, 'handoff.md'), '# Handoff\n## Next\n1. x\n');
-    const r = await runCli(['check', 'K-1', 'handoff'], repo);
-    expect(r.code).toBe(1);
-    expect(r.out).toMatch(/^problems · handoff\.md · \d+ tokens\n- missing "## Goal"/);
+    expect(await runCli(['check', 'K-1', 'handoff'], repo)).toMatchObject({ code: 2, out: expect.stringMatching(/only the spec/) });
+    expect(await runCli(['archgate-pre', 'K-1'], repo)).toMatchObject({ code: 2 });
+    const help = (await runCli(['help'], repo)).out;
+    expect(help).toMatch(/context <KEY>[\s\S]*log <KEY>[\s\S]*check <KEY> spec/);
+    expect(help).not.toMatch(/archgate|testplan|arch-gate/);
+    expect((await runCli(['check', 'K-1', 'spec'], repo)).out).toBe('problems · no spec.md');
     expect((await runCli(['check', 'K-9', 'spec'], repo)).code).toBe(2);
   });
 
@@ -372,13 +400,13 @@ describe('store', () => {
     const repo = path.join(tmp('free'), 'gym app');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
     await store.load();
-    const a = await store.intake({ text: 'Add a rest timer between sets.\nIt should beep. See GYM-1 for context.', repo, track: 'feature', branch: 'main', base: 'main' });
+    const a = await store.intake({ text: 'Add a rest timer between sets.\nIt should beep. See GYM-1 for context.', repo, branch: 'main', base: 'main' });
     expect(a).toMatchObject({ ok: true, key: 'GYMAPP-1' });
     const dir = path.join(repo, '.work', 'GYMAPP-1');
     expect(readFileSync(path.join(dir, 'ticket.md'), 'utf8')).toContain('It should beep.');
     expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toContain('title: Add a rest timer between sets.');
 
-    const b = await store.intake({ text: '', title: 'Clean up', repo, track: 'feature', branch: 'main', base: 'main' });
+    const b = await store.intake({ text: '', title: 'Clean up', repo, branch: 'main', base: 'main' });
     expect(b, JSON.stringify(b)).toMatchObject({ ok: true, key: 'GYMAPP-2' });
     expect(existsSync(path.join(repo, '.work', 'GYMAPP-2', 'ticket.md'))).toBe(false);
     expect(store.view(new Set()).items.map((c) => c.title).sort()).toEqual(['Add a rest timer between sets.', 'Clean up']);
@@ -392,9 +420,9 @@ describe('store', () => {
     const repo = tmp('wip-repo');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
     await store.load();
-    const a = await store.intake({ text: 'WIP-1 First', repo, track: 'feature', branch: 'main', base: 'main' });
-    const b = await store.intake({ text: 'WIP-2 Second', repo, track: 'feature', branch: 'main', base: 'main' });
-    const c = await store.intake({ text: 'WIP-3 Elsewhere', repo, track: 'feature', branch: 'feature/x', base: 'main' });
+    const a = await store.intake({ text: 'WIP-1 First', repo, branch: 'main', base: 'main' });
+    const b = await store.intake({ text: 'WIP-2 Second', repo, branch: 'main', base: 'main' });
+    const c = await store.intake({ text: 'WIP-3 Elsewhere', repo, branch: 'feature/x', base: 'main' });
     expect([a, b, c].map((r) => r.ok && r.status)).toEqual(['active', 'backlog', 'active']);
     if (!a.ok || !b.ok) throw new Error('intake failed');
 
@@ -409,25 +437,16 @@ describe('store', () => {
     expect(store.activeItemIn(repo)).toBe(c.ok ? c.item : null); // only feature/x is left active
   });
 
-  it('reloads workflow.yaml on change and keeps the last good one when it breaks', async () => {
+  it('ignores a workflow.yaml left in the data folder and writes none (DROP-1)', async () => {
     const data = tmp('wf');
+    writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n');
     const store = new Store(nodeFs, data);
     stores.push(store);
     await store.load();
-    store.watch();
-    const changed = () => new Promise<void>((r) => store.on(() => r()));
-    let wait = changed();
-    writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n');
-    await wait;
-    await new Promise((r) => setTimeout(r, 200));
-    expect(store.view(new Set()).tracks.map((t) => t.id)).toEqual(['solo']);
-    wait = changed();
-    writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n      - { id: one }\n');
-    await wait;
-    await new Promise((r) => setTimeout(r, 200));
-    const v = store.view(new Set());
-    expect(v.workflowError).toMatch(/line 5: .*"one" appears twice/);
-    expect(v.tracks.map((t) => t.id)).toEqual(['solo']);
+    expect(Object.keys(store.view(new Set())).sort()).toEqual(['cards', 'items', 'needsMe']);
+    const fresh = tmp('wf-fresh');
+    await new Store(nodeFs, fresh).load();
+    expect(existsSync(path.join(fresh, 'workflow.yaml'))).toBe(false);
   });
 });
 

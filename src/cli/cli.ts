@@ -1,25 +1,16 @@
 /**
- * `cockpit-cli`: the deterministic steps of the workflow skills, so Claude spends tokens only on
- * judgement. Built to `cockpit-cli.js`, copied to Cockpit's data folder on start; skills call
+ * `cockpit-cli`: the few deterministic steps an agent needs (context, log, the spec check), so
+ * Claude spends tokens only on judgement. Built to `cockpit-cli.js`, copied to Cockpit's data
+ * folder on start; agents call
  *   node "$APPDATA/cockpit/cockpit-cli.js" <command> <KEY> …
- * Cockpit itself runs it in-process for `auto:` phases. Plain Node: fs, path, child_process.
+ * Plain Node: fs, path, child_process.
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import {
-  archgatePrecheck,
-  checkShape,
-  checkSpec,
-  checkTestplan,
-  DOC_SHAPES,
-  precheckDoc,
-  PRECHECK_LIMITS,
-  type CheckResult,
-} from '../core/checks';
-import { findCodeRefs, resolvePath } from '../core/coderefs';
-import { repoFiles } from '../core/git';
+import { checkSpec, type CheckResult } from '../core/checks';
+import { normalizePhase } from '../core/flow';
 import { appendLog, logLine, parseTask } from '../core/task';
 
 export interface CliResult {
@@ -31,11 +22,8 @@ const USAGE = `cockpit-cli <command> <KEY> [args]   (run in the repo, or pass --
 
   context <KEY>              task.md front, files, git state, drift since handoff.md, last log lines
   log <KEY> <text…>          append "YYYY-MM-DD HH:MM · <text>" to the task.md log
-  check <KEY> <doc>          check a doc against its contract: spec, testplan, handoff, debrief,
-                             review, validate, reproduce, arch-gate, build. Exit 1 = problems listed
-  archgate-pre <KEY> [--dry] [--max-reqs N] [--max-tokens N]
-                             small spec, no signal words → writes arch-gate.md (level none), exit 0.
-                             Otherwise exit 1 and lists the signal words for /arch-gate.`;
+  check <KEY> spec           check spec.md: budget, IDs, "Done when:", the acceptance-criteria map.
+                             Exit 1 = problems listed`;
 
 function git(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) =>
@@ -70,8 +58,6 @@ const report = (r: CheckResult): CliResult => ({
   out: [`${r.ok ? 'ok' : 'problems'} · ${r.summary}`, ...r.problems.map((p) => `- ${p}`)].join('\n'),
 });
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const day = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 export async function runCli(argv: string[], cwd: string, now: () => Date = () => new Date()): Promise<CliResult> {
   const args = [...argv];
@@ -99,49 +85,10 @@ export async function runCli(argv: string[], cwd: string, now: () => Date = () =
 
     case 'check': {
       const doc = (rest[0] ?? '').replace(/\.md$/i, '').toLowerCase();
-      const spec = (await read(path.join(dir, 'spec.md'))) ?? '';
-      if (doc === 'spec') {
-        if (!spec) return { code: 1, out: 'problems · no spec.md' };
-        return report(checkSpec(spec, (await read(path.join(dir, 'ticket.md'))) ?? ''));
-      }
-      if (doc === 'testplan') {
-        const tp = await read(path.join(dir, 'testplan.md'));
-        if (tp === null) return { code: 1, out: 'problems · no testplan.md' };
-        // Bugs have no spec: reproduce.md names no IDs, so only format and links are checked.
-        // The check is sync: read the files the "→" links point at first.
-        const files = await repoFiles(repo);
-        const content = new Map<string, string | null>();
-        for (const line of tp.split('\n')) {
-          if (!line.includes('→')) continue;
-          for (const ref of findCodeRefs(line.slice(line.lastIndexOf('→') + 1))) {
-            const rel = resolvePath(ref.path, files);
-            if (rel && !content.has(rel)) content.set(rel, await read(path.join(repo, rel)));
-          }
-        }
-        return report(checkTestplan(spec, tp, { files, read: (rel) => content.get(rel) ?? null }));
-      }
-      const name = `${doc}.md`;
-      if (!(name in DOC_SHAPES)) return { code: 2, out: `unknown doc "${rest[0] ?? ''}". ${USAGE}` };
-      const md = await read(path.join(dir, name));
-      if (md === null) return { code: 1, out: `problems · no ${name}` };
-      return report(checkShape(name, md));
-    }
-
-    case 'archgate-pre': {
-      const dry = rest.includes('--dry');
-      const limits = {
-        maxRequirements: Number(flag(rest, '--max-reqs') ?? PRECHECK_LIMITS.maxRequirements),
-        maxTokens: Number(flag(rest, '--max-tokens') ?? PRECHECK_LIMITS.maxTokens),
-      };
+      if (doc !== 'spec') return { code: 2, out: `only the spec is checked: check ${key} spec` };
       const spec = await read(path.join(dir, 'spec.md'));
-      if (spec === null) return { code: 1, out: 'needs /arch-gate: no spec.md' };
-      const p = archgatePrecheck(spec, limits);
-      const lines = [p.reason, ...p.hits.map((h) => `- spec.md:${h.line} · ${h.signal} · "${h.word}" · ${h.text}`)];
-      if (p.pass && !dry) {
-        await writeFile(path.join(dir, 'arch-gate.md'), precheckDoc(key, p, day(now())), 'utf8');
-        lines.push(`wrote .work/${key}/arch-gate.md`);
-      }
-      return { code: p.pass ? 0 : 1, out: lines.join('\n') };
+      if (!spec) return { code: 1, out: 'problems · no spec.md' };
+      return report(checkSpec(spec, (await read(path.join(dir, 'ticket.md'))) ?? ''));
     }
 
     default:
@@ -154,7 +101,7 @@ async function context(repo: string, dir: string, key: string): Promise<string> 
   const md = (await read(path.join(dir, 'task.md'))) ?? '';
   const { front, log } = parseTask(md);
   const files = (await readdir(dir).catch(() => [] as string[])).sort();
-  out.push(`item ${key} · track ${front.track || '?'} · phase ${front.phase || '?'} · branch ${front.branch || '?'} (base ${front.base || '?'})`);
+  out.push(`item ${key} · phase ${normalizePhase(front.phase)} · branch ${front.branch || '?'} (base ${front.base || '?'})`);
   out.push(`folder .work/${key}: ${files.join(' ') || '(empty)'}`);
 
   const branch = await git(repo, ['symbolic-ref', '--short', 'HEAD']);

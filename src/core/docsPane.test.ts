@@ -60,15 +60,10 @@ describe('what the pane shows', () => {
   });
 });
 
-describe('doc size and budget', () => {
-  it('counts lines and approximate tokens, ignoring trailing newlines and CRLF', () => {
-    expect(docSize('.work/K-1/notes.md', 'abcd\r\nefgh\n\n')).toEqual({ lines: 2, tokens: 3, budget: null, over: false });
-    expect(docSize('.work/K-1/notes.md', '')).toMatchObject({ lines: 0, tokens: 0 });
-  });
-  it('gives spec.md and testplan.md a token budget and warns only over it', () => {
-    expect(docSize('.work/K-1/spec.md', 'x'.repeat(4 * 2500))).toMatchObject({ budget: 2500, over: false });
-    expect(docSize('.work/K-1/spec.md', 'x'.repeat(4 * 2500 + 1))).toMatchObject({ budget: 2500, over: true });
-    expect(docSize('.work/K-1/TestPlan.md', 'x'.repeat(4 * 2001))).toMatchObject({ budget: 2000, over: true });
-    expect(docSize('.work/K-1/debrief.md', 'x'.repeat(40_000)).over).toBe(false);
+describe('doc size', () => {
+  it('counts lines and approximate tokens, ignoring trailing newlines and CRLF, with no budget for any doc', () => {
+    expect(docSize('abcd\r\nefgh\n\n')).toEqual({ lines: 2, tokens: 3 });
+    expect(docSize('')).toEqual({ lines: 0, tokens: 0 });
+    expect(docSize('x'.repeat(40_000))).toEqual({ lines: 1, tokens: 10_000 });
   });
 });

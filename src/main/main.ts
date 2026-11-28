@@ -1,15 +1,14 @@
 import { execFile } from 'node:child_process';
-import { copyFile, readdir, readFile, appendFile, writeFile } from 'node:fs/promises';
+import { copyFile, readdir, readFile, appendFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
-import { groupDocs } from '../core/docs';
 import { changedLines, docSize, isChangedSinceRead, type ReadState } from '../core/docsPane';
 import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingChanges, repoDiff, repoFiles } from '../core/git';
 import { cleanDraft, commitPrompt, hashText } from '../core/commit';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
-import { buildOverview, section } from '../core/overview';
+import { buildOverview, orderDocs, section } from '../core/overview';
 import { buildBrief, gistOf } from '../core/brief';
 import { installHook } from '../core/hookFile';
 import { HOOK_MARK, hookCommand, statusLineCommand } from '../core/hookInstall';
@@ -22,7 +21,7 @@ import { nodeFs } from '../core/nodeFs';
 import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
 import { Store } from '../core/store';
-import { autoRunner } from '../core/autoRun';
+import { cockpitMd } from '../core/flow';
 import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
@@ -190,7 +189,6 @@ const saveSettings = () => nodeFs.writeFile(settingsFile, JSON.stringify(setting
 // ---------- store + terminals ----------
 
 const store = new Store(nodeFs, dataDir);
-store.setAutoRunner(autoRunner());
 // Test runs may look at what the store reads and watches (T34).
 if (testMode) (globalThis as { __cockpitStore?: Store }).__cockpitStore = store;
 const ptys = new Map<string, Pty>();
@@ -355,19 +353,19 @@ function itemRepoPath(item: string, rel: unknown): string | null {
   return abs;
 }
 
+/** VIEW-1: the item's md files (task.md left out), oldest first, each marked when I haven't read it as it is. */
 async function paneDocs(item: string): Promise<PaneDoc[]> {
-  const st = store.item(item);
-  if (!st) return [];
-  const dir = path.join(st.ref.repo, '.work', st.ref.key);
-  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /\.md$/i.test(n));
-  const groups = groupDocs(names.map((n) => `.work/${st.ref.key}/${n}`));
-  const out: PaneDoc[] = [];
-  for (const f of groups[0]?.files ?? []) {
-    const content = (await nodeFs.readFile(path.join(st.ref.repo, f.rel))) ?? '';
-    out.push({ rel: f.rel, name: f.name, changed: isChangedSinceRead(readState, readStateKey(path.join(st.ref.repo, f.rel)), content) });
-  }
-  return out;
+  return (await itemDocs(item))
+    .filter((d) => !/\/task\.md$/i.test(d.rel))
+    .map((d) => ({ rel: d.rel, name: d.rel.split('/').pop()!.replace(/\.md$/i, ''), changed: d.changed }));
 }
+
+/** VIEW-3: an item is in review while one of its docs is new or changed since I read it. */
+async function refreshUnread(item: string): Promise<void> {
+  if (!store.item(item)) return;
+  store.setUnread(item, (await paneDocs(item)).some((d) => d.changed));
+}
+const refreshAllUnread = () => Promise.all([...store.items.keys()].map(refreshUnread));
 
 let diffStop: (() => void) | null = null;
 
@@ -381,24 +379,31 @@ function filesOf(repo: string): Promise<string[]> {
   return files;
 }
 
-/** The work item's own docs, relative to the repo. */
-async function itemDocs(item: string): Promise<Array<{ rel: string; md: string }>> {
+/** The work item's own docs, relative to the repo, oldest first (task.md included, last if it's newest). */
+async function itemDocs(item: string): Promise<Array<{ rel: string; md: string; changed: boolean }>> {
   const st = store.item(item);
   if (!st) return [];
   const dir = path.join(st.ref.repo, '.work', st.ref.key);
   const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /\.md$/i.test(n));
-  return Promise.all(names.map(async (n) => ({ rel: `.work/${st.ref.key}/${n}`, md: (await nodeFs.readFile(path.join(dir, n))) ?? '' })));
+  const docs = await Promise.all(
+    names.map(async (n) => {
+      const abs = path.join(dir, n);
+      const md = (await nodeFs.readFile(abs)) ?? '';
+      const s = await stat(abs).catch(() => null);
+      // Birth time is creation on Windows and macOS; where a file system has none, the change time.
+      const created = s ? s.birthtimeMs || s.ctimeMs : 0;
+      return { name: n, created, rel: `.work/${st.ref.key}/${n}`, md, changed: isChangedSinceRead(readState, readStateKey(abs), md) };
+    }),
+  );
+  const task = docs.filter((d) => d.name.toLowerCase() === 'task.md');
+  return [...orderDocs(docs), ...task].map(({ rel, md, changed }) => ({ rel, md, changed }));
 }
 
 async function overview(item: string): Promise<OverviewView | null> {
   const st = store.item(item);
   if (!st) return null;
   const docs = await itemDocs(item);
-  const names = docs.map((d) => d.rel.split('/').pop()!);
-  const wf = store.workflowFor(st.ref.repo);
-  const phases = wf.tracks.find((t) => t.id === st.front.track)?.phases.map((p) => p.id) ?? [];
-  const o = buildOverview(st.md, phases, names);
-  for (const p of o.phases) if (p.doc) p.doc = `.work/${st.ref.key}/${p.doc}`;
+  const o = buildOverview(st.md);
   const handoffDoc = docs.find((d) => /\/handoff\.md$/i.test(d.rel));
   const html = (md: string | null) => (md ? renderDoc(md).html : null);
   const card = store.view(ownTabs()).items.find((c) => c.id === item);
@@ -417,10 +422,7 @@ async function overview(item: string): Promise<OverviewView | null> {
       criteriaHtml: brief.criteria.length ? html(brief.criteria.map((c) => `- ${c}`).join('\n')) : null,
       requirements: brief.requirements,
     },
-    gists: docs
-      .filter((d) => !/\/task\.md$/i.test(d.rel))
-      .sort((a, b) => a.rel.localeCompare(b.rel))
-      .map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
+    gists: docs.filter((d) => !/\/task\.md$/i.test(d.rel)).map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
   };
 }
 
@@ -450,10 +452,16 @@ const usageScanner = new UsageScanner(claudeProjects);
 
 // ---------- hook install ----------
 
-/** The workflow skills call `node "<data>/cockpit-cli.js" …` for their deterministic steps. */
+/**
+ * Agents call `node "<data>/cockpit-cli.js" …` for context, log and the spec check, and know
+ * Cockpit through `@<data>/cockpit.md` in their CLAUDE.md (NOTE-1). Both are Cockpit's own
+ * files, refreshed on every start, so an update reaches every agent.
+ */
 async function installCli(): Promise<void> {
   try {
     await copyFile(path.join(__dirname, 'cockpit-cli.js'), path.join(dataDir, 'cockpit-cli.js'));
+    const md = await readFile(path.join(__dirname, 'cockpit.md'), 'utf8');
+    await writeFile(path.join(dataDir, 'cockpit.md'), cockpitMd(md, dataDir));
   } catch {
     /* not built (dev without build) */
   }
@@ -552,21 +560,12 @@ function registerIpc(): void {
     const st = store.item(item);
     if (!st) return null;
     const v = store.view(ownTabs()).items.find((c) => c.id === item);
-    const cmd = prompt ?? (v?.next?.kind === 'skill' ? v.next.command : undefined);
+    // FLOW-1: /spec <KEY>; FLOW-2: a plain prompt, no skill.
+    const cmd = prompt ?? (v?.next && v.next.kind !== 'done' ? v.next.command : undefined);
     return openClaude({ cwd: st.ref.repo, prompt: cmd, item, phase: st.front.phase });
-  });
-  handle('runTool', async (item: string) => {
-    const st = store.item(item);
-    const v = store.view(ownTabs()).items.find((c) => c.id === item);
-    if (!st || v?.next?.kind !== 'tool') return null;
-    const tool = v.next.command;
-    await store.log(item, `${st.front.phase} · tool run: ${tool}`);
-    if (tool.startsWith('/')) return openClaude({ cwd: st.ref.repo, prompt: `${tool} ${st.ref.key}`, item, phase: st.front.phase });
-    return openShell(st.ref.repo, tool, item);
   });
   handle('phaseDone', (item: string, note?: string) => store.phaseDone(item, note));
   handle('moveTo', (item: string, phase: string, note?: string) => store.moveTo(item, phase, note));
-  handle('switchTrack', (item: string, track: string, note?: string) => store.switchTrack(item, track, note));
   handle('moveCard', (card: string, lane) => store.moveCard(card, lane));
   handle('attach', (s: string, item: string) => store.attach(s, item));
   handle('detach', (s: string) => store.detach(s));
@@ -586,19 +585,7 @@ function registerIpc(): void {
     const p = planIntake(text ?? '', title ?? '', path.basename(repo), await store.keysIn(repo));
     return { key: p.key, title: p.title, fromJira: p.fromJira };
   });
-  handle('suggestTrack', (text: string) => {
-    const tracks = store.workflow.tracks.map((t) => t.id);
-    const { file, pre } = claudeCommand();
-    const prompt = `Which track fits this ticket best: ${tracks.join(', ')}? Answer with the track name only.\n\n${text.slice(0, 6000)}`;
-    return new Promise<string | null>((resolve) => {
-      execFile(file, [...pre, '-p', prompt], { windowsHide: true, timeout: 90_000, cwd: os.homedir() }, (err, out) => {
-        if (err) return resolve(null);
-        const word = String(out).toLowerCase();
-        resolve(tracks.find((t) => new RegExp(`\\b${t}\\b`).test(word)) ?? null);
-      });
-    });
-  });
-  handle('intake', async (o: { text: string; title: string; repo: string; track: string; gitignore: boolean }) => {
+  handle('intake', async (o: { text: string; title: string; repo: string; gitignore: boolean }) => {
     const branch = (await currentBranch(o.repo)) ?? 'main';
     const base = await defaultBase(o.repo);
     const r = await store.intake({ ...o, branch, base });
@@ -624,7 +611,6 @@ function registerIpc(): void {
     return found;
   });
   handle('addExisting', (e: ExistingItem) => store.addExisting(e.repo, e.key, e.title));
-  handle('openWorkflow', () => shell.openPath(path.join(dataDir, 'workflow.yaml')));
   handle('logNote', async (item: string, text: string) => {
     const st = store.item(item);
     if (st && text.trim()) await store.log(item, `${st.front.phase} · note`, text);
@@ -640,7 +626,7 @@ function registerIpc(): void {
     if (src === null) return null;
     const before = readState[readStateKey(abs)];
     const lines = before !== undefined && before !== src ? [...changedLines(before, src)] : [];
-    return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined, size: docSize(rel, src) };
+    return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined, size: docSize(src) };
   });
   handle('markRead', async (item: string, rel: string) => {
     const abs = itemRepoPath(item, rel);
@@ -649,6 +635,7 @@ function registerIpc(): void {
     if (src === null) return;
     readState[readStateKey(abs)] = src;
     await nodeFs.writeFile(readStateFile, JSON.stringify(readState));
+    await refreshUnread(item);
   });
   handle('why', async (item: string, rel: string, line: string, section: string | null) => {
     const st = store.item(item);
@@ -803,9 +790,13 @@ const ready = app.whenReady().then(async () => {
   }
   await store.load();
   store.watch();
+  await refreshAllUnread();
   store.on((e) => {
     if (e.kind === 'changed') pushBoard();
-    else if (e.kind === 'doc') send({ kind: 'doc', item: e.item, rel: e.rel });
+    else if (e.kind === 'doc') {
+      send({ kind: 'doc', item: e.item, rel: e.rel });
+      void refreshUnread(e.item);
+    }
     else if (e.kind === 'step-ended') {
       send({ kind: 'step-ended', item: e.item, session: e.session, phase: e.phase, name: e.name });
       pushBoard();

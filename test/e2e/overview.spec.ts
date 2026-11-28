@@ -9,7 +9,7 @@ test.afterEach(async () => c?.close());
 
 const editorCalls = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-test('a new work item starts from a prompt or from nothing, and Create and start runs its first phase', async () => {
+test('a new work item starts from a prompt or from nothing, and Create and start runs /spec', async () => {
   c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
   const { page } = c;
   await page.click('#new-item');
@@ -29,7 +29,7 @@ test('a new work item starts from a prompt or from nothing, and Create and start
   await page.click('.intake button:text-is("Create")');
   await expect(card(page, 'SHOP-2')).toHaveCount(1);
   await expect(card(page, 'SHOP-2').locator('.title')).toHaveText('Tidy up');
-  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/10');
+  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/2');
 });
 
 test('the overview shows where the work item is, and code in docs and the diff opens in the editor in one click', async () => {
@@ -67,10 +67,11 @@ test('the overview shows where the work item is, and code in docs and the diff o
 
   await card(page, 'K-1').locator('button[title="Docs"]').click();
   await expect(page.locator('.pane-overview.active')).toHaveCount(1);
-  await expect(page.locator('.ov-now .ov-phase-name')).toHaveText('build');
+  await expect(page.locator('.ov-now .ov-phase-name')).toHaveText('work');
   await expect(page.locator('.ov-now .tag.wait')).toHaveCount(1);
-  await expect(page.locator('.ov-phase.st-done[data-phase="spec"]')).toHaveCount(1);
-  await expect(page.locator('.ov-phase.st-current[data-phase="build"]')).toHaveCount(1);
+  // VIEW-2: one timeline, newest first, no grouping by phase.
+  await expect(page.locator('.ov-phase')).toHaveCount(0);
+  await expect(page.locator('.ov-timeline li .ov-text')).toHaveText(['built, waiting for my manual checks', 'passed', 'intake']);
   await expect(page.locator('.ov-docs .doc-link', { hasText: 'task' })).toHaveCount(0);
   await expect(page.locator('.ov-what[data-source="spec"] .ov-what-head')).toContainText('from spec.md · 1 requirements');
   await expect(page.locator('.ov-doclist .ov-gist-title', { hasText: 'Debrief' })).toHaveCount(1);
@@ -128,7 +129,7 @@ test('without a spec, the overview says what the work item is from its ticket, a
   await expect(page.locator('.pane-doc .markdown h1, .markdown h1').first()).toContainText('K-2: Tidy helpers');
 });
 
-test('the new work item dialog: clicked fields take the typing and the paste, and the track is a row of buttons', async () => {
+test('the new work item dialog: clicked fields take the typing and the paste, and there is no track to pick', async () => {
   c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
   const { page } = c;
   await page.click('#new-item');
@@ -145,18 +146,49 @@ test('the new work item dialog: clicked fields take the typing and the paste, an
   await page.keyboard.type('Typed title');
   await expect(page.locator('.intake input[placeholder^="Title"]')).toHaveValue('Typed title');
 
-  // Tracks: every one visible as a button, the first chosen, one click to change.
-  const tracks = page.locator('.intake .track-choice .track-btn');
-  await expect(tracks).toHaveText(['feature', 'improvement', 'bug', 'visual']);
+  await expect(page.locator('.intake .track-choice')).toHaveCount(0);
   await expect(page.locator('.intake select')).toHaveCount(0);
-  await expect(tracks.filter({ hasText: 'feature' })).toHaveClass(/active/);
-  await tracks.filter({ hasText: 'bug' }).click();
-  await expect(tracks.filter({ hasText: 'bug' })).toHaveAttribute('aria-checked', 'true');
-  await expect(tracks.filter({ hasText: 'feature' })).not.toHaveClass(/active/);
 
   await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
   await expect(page.locator('.intake .preview')).toContainText('SHOP-1');
   await page.click('.intake button:text-is("Create")');
-  await expect(card(page, 'SHOP-1').locator('.card-meta')).toContainText('bug');
-  await expect(card(page, 'SHOP-1').locator('.phase')).toHaveText('reproduce');
+  await expect(card(page, 'SHOP-1').locator('.phase')).toHaveText('spec');
+  expect(readFileSync(path.join(c.projects, 'shop', '.work', 'SHOP-1', 'task.md'), 'utf8')).not.toMatch(/track:/);
+});
+
+test('the overview lists what the agent wrote oldest first, marks what I have not read, and that puts the session in In review (VIEW-1, VIEW-3)', async () => {
+  c = await launch({ items: [{ key: 'K-5', repo: 'shop', phase: 'work', docs: { 'spec.md': '# Spec\n\nThe target.\n' } }] });
+  const { page } = c;
+  const dir = path.join(c.projects, 'shop', '.work', 'K-5');
+  // Written by the agent after the spec, in this order: not alphabetical.
+  await page.waitForTimeout(50);
+  writeFileSync(path.join(dir, 'zz-notes.md'), '# Notes\n\nWhat I found.\n');
+  await page.waitForTimeout(50);
+  writeFileSync(path.join(dir, 'plan.md'), '# Plan\n\nThree steps.\n');
+
+  // A session of the item, idle: an unread doc puts it in In review.
+  await card(page, 'K-5').locator('button:has-text("start")').click();
+  const tab = await activeView(page);
+  await waitForText(page, tab, 'stub got: Work on K-5');
+  await page.click('.tab.board-tab');
+  const lane = (title: string) => page.locator('section.lane', { has: page.locator(`.lane-title:text-is("${title}")`) });
+  await expect(lane('In review').locator('.card[data-key="K-5"]')).toHaveCount(1, { timeout: 10_000 });
+
+  await card(page, 'K-5').locator('button[title="Docs"]').click();
+  await expect(page.locator('.ov-doclist .doc-link')).toHaveText(['spec●', 'zz-notes●', 'plan●']);
+  await expect(page.locator('.ov-doclist .doc-link.changed')).toHaveCount(3);
+
+  // Reading every doc as it is now: nothing unread, the session goes back to Idle.
+  for (const name of ['spec', 'zz-notes', 'plan']) {
+    await page.click(`.ov-doclist .doc-link[data-rel$="/${name}.md"]`);
+    await expect(page.locator('.pane-content .path')).toContainText(`${name}.md`);
+    await page.click('a.back');
+  }
+  await expect(page.locator('.ov-doclist .doc-link.changed')).toHaveCount(0);
+  await page.click('.tab.board-tab');
+  await expect(lane('Idle').locator('.card[data-key="K-5"]')).toHaveCount(1, { timeout: 10_000 });
+
+  // The agent changes one: marked again, back in In review.
+  writeFileSync(path.join(dir, 'plan.md'), '# Plan\n\nFour steps.\n');
+  await expect(lane('In review').locator('.card[data-key="K-5"]')).toHaveCount(1, { timeout: 10_000 });
 });

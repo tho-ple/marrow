@@ -1,4 +1,5 @@
 import { LANE_TITLE, LANES, type Lane } from '../core/board';
+import { doneLabel } from '../core/flow';
 import type { ItemView, SessionCard, SessionView } from '../core/store';
 import { actions } from './actions';
 import { cancelCard, existingDialog, folderPicker, intakeDialog } from './dialogs';
@@ -18,9 +19,6 @@ const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 export function renderBoard(): void {
   const root = $('board-view');
   const b = state.board;
-  const banner = b.workflowError
-    ? h('div.banner', {}, h('strong', { text: 'Workflow file: ' }), b.workflowError, ' · The last good version stays active. ', h('button.link', { onclick: () => api.openWorkflow(), text: 'Open workflow.yaml' }))
-    : null;
   const empty =
     b.cards.length === 0
       ? h(
@@ -33,7 +31,7 @@ export function renderBoard(): void {
       : null;
   const lanes = LANES.map((lane) => renderLane(lane, b.cards.filter((c) => c.lane === lane)));
   root.replaceChildren(
-    ...([banner, h('div.board-layout', {}, h('div.board-main', {}, empty, h('div.lanes', {}, lanes)), renderSidebar(b.items))].filter(Boolean) as HTMLElement[]),
+    ...([h('div.board-layout', {}, h('div.board-main', {}, empty, h('div.lanes', {}, lanes)), renderSidebar(b.items))].filter(Boolean) as HTMLElement[]),
   );
 }
 
@@ -167,13 +165,11 @@ function renderItem(item: ItemView): HTMLElement {
       h('span.title', { text: item.title, title: item.title }),
       h('button.icon', { text: '▤', title: 'Docs', onclick: stop(() => actions.openDocsTab(item.id)) }),
       h('button.icon.cancel', { text: '✕', title: 'Cancel work item (restorable from the archive)', onclick: stop(() => cancelCard(item)) }),
-      h('button.icon', { text: '⋯', title: 'Details: steps, log, phases', onclick: stop(() => actions.openDetail(item.id)) }),
+      h('button.icon', { text: '⋯', title: 'Details: steps and log', onclick: stop(() => actions.openDetail(item.id)) }),
     ),
     h(
       'div.card-meta',
       {},
-      h('span', { text: item.track }),
-      ' · ',
       h('span.phase', { text: item.phase }),
       progress(item),
       item.sessions.length ? h('span.item-sessions', { title: item.sessions.map((s) => `${s.name} · ${s.status}`).join('\n') }, item.sessions.map((s) => dot(s.status))) : null,
@@ -226,23 +222,20 @@ function nextLine(item: ItemView): HTMLElement | null {
   if (!n) return null;
   const guarded = (fn: () => Promise<unknown>) => stop(async () => (await ensureActive(item)) && fn());
   const buttons: HTMLElement[] = [];
-  if (n.kind === 'skill') buttons.push(h('button.mini.primary', { text: 'start', title: n.command, onclick: guarded(async () => actions.opened(await api.startStep(item.id))) }));
-  if (n.kind === 'tool') buttons.push(h('button.mini.primary', { text: `run ${n.command}`, onclick: guarded(async () => actions.opened(await api.runTool(item.id))) }));
-  if (n.kind !== 'done' && n.kind !== 'unknown') buttons.push(h('button.mini', { text: '✓ phase done', title: `Mark ${item.phase} done (one click; you can add a note after)`, onclick: stop(() => phaseDone(item)) }));
+  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: 'start', title: n.command, onclick: guarded(async () => actions.opened(await api.startStep(item.id))) }));
+  if (n.kind !== 'done') buttons.push(h('button.mini', { text: `✓ ${doneLabel(item.phase)}`, title: n.kind === 'skill' ? 'The spec is agreed: the agent may build it (one click; you can add a note after)' : 'The work is finished (one click; you can add a note after)', onclick: stop(() => phaseDone(item)) }));
   if (n.kind === 'done') buttons.push(h('button.mini.primary', { text: 'archive', onclick: stop(() => archiveCard(item)) }));
   if (item.hasHandoff && n.kind !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${item.key}`, onclick: guarded(async () => actions.opened(await api.continueItem(item.id))) }));
   if (n.kind !== 'done') buttons.push(h('button.mini', { text: 'park', title: 'Back to the backlog: frees the branch, phase and docs stay', onclick: stop(() => api.park(item.id)) }));
-  return h('div.next', {}, h('span.next-label', { text: n.label, title: n.kind === 'skill' ? n.command : n.label }), h('span.next-actions', {}, buttons));
+  return h('div.next', {}, h('span.next-label', { text: n.label, title: n.kind === 'done' ? n.label : n.command }), h('span.next-actions', {}, buttons));
 }
 
 export async function phaseDone(card: Pick<ItemView, 'id' | 'key' | 'phase' | 'phases'>): Promise<void> {
   const from = card.phase;
   if (!(await api.phaseDone(card.id))) return;
-  // The board push may not have arrived yet: the next phase comes from the card's own track.
-  const i = card.phases.indexOf(from ?? '');
-  const next = i >= 0 ? card.phases[i + 1] : undefined;
+  // The board push may not have arrived yet: the next step comes from the fixed flow.
   const input = h('input.note', { type: 'text', placeholder: 'Note (optional)' });
-  const box = h('div', {}, h('div', { text: `${card.key}: ${from} done${next ? ` → ${next}` : ''}.` }), input);
+  const box = h('div', {}, h('div', { text: from === 'spec' ? `${card.key}: spec ok → work. The agent takes it from here.` : `${card.key}: done.` }), input);
   const remove = toast(box, [{ label: 'Save note', run: () => api.logNote(card.id, input.value) }], 15000);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -256,7 +249,7 @@ async function archiveCard(item: ItemView): Promise<void> {
   if (await api.archive(item.id)) toast(`${item.key} archived. Open the archive to restore it.`);
 }
 
-/** One segment per phase: done, now, to come. */
+/** One segment per step (spec, work): done, now, to come. */
 function progress(item: ItemView): HTMLElement | null {
   if (item.phases.length === 0) return null;
   const cur = item.phase === 'done' ? item.phases.length : item.phases.indexOf(item.phase);

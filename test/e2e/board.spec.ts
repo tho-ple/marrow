@@ -15,9 +15,10 @@ test('each session is its own card; work items sit beside the board; a session d
   });
   const { page } = c;
   await expect(card(page, 'K-1').locator('.title')).toHaveText('Export orders');
-  await expect(card(page, 'K-1').locator('.card-meta')).toHaveText('feature · testplan2/10');
-  await expect(card(page, 'K-2').locator('.card-meta')).toHaveText('bug · reproduce0/7');
-  await expect(card(page, 'K-1').locator('.next-label')).toHaveText('next: /testplan');
+  // FLOW-4: phases saved under the old workflow load as work; there are only spec and work.
+  await expect(card(page, 'K-1').locator('.card-meta')).toHaveText('work1/2');
+  await expect(card(page, 'K-2').locator('.card-meta')).toHaveText('work1/2');
+  await expect(card(page, 'K-1').locator('.next-label')).toHaveText('work: up to the agent');
   await expect(page.locator('.lanes .card')).toHaveCount(0); // no session, no card
 
   // A new session joins its folder's active work item by default; unticked, it joins none.
@@ -38,7 +39,7 @@ test('each session is its own card; work items sit beside the board; a session d
   await loose.dragTo(card(page, 'K-1'));
   await expect(sessionCards(page, '')).toHaveCount(0);
   await expect(sessionCards(page, 'K-1')).toHaveCount(1);
-  await expect(sessionCards(page, 'K-1').locator('.item-chip')).toHaveText('K-1testplan');
+  await expect(sessionCards(page, 'K-1').locator('.item-chip')).toHaveText('K-1work');
   await expect(card(page, 'K-1').locator('.item-sessions .dot')).toHaveCount(1);
   const links = JSON.parse(readFileSync(path.join(c.data, 'links.json'), 'utf8'));
   expect(Object.values(links.attach)).toEqual(['K-1']);
@@ -89,7 +90,7 @@ test('an archived card leaves the board and comes back when restored', async () 
   expect(existsSync(path.join(c.data, 'items.json'))).toBe(true);
 });
 
-test('a work item in any phase can be cancelled from its card without going through the workflow, and restored', async () => {
+test('a work item in any step can be cancelled from its card in one confirm, and restored', async () => {
   c = await launch({ items: [{ key: 'K-3', repo: 'shop', title: 'Not needed after all', phase: 'build' }] });
   const { page } = c;
   const task = () => readFileSync(path.join(c.projects, 'shop', '.work', 'K-3', 'task.md'), 'utf8');
@@ -98,12 +99,12 @@ test('a work item in any phase can be cancelled from its card without going thro
   await expect(page.locator('.modal .confirm')).toContainText('Cancel K-3');
   await page.locator('.modal button.primary.danger').click();
   await expect(card(page, 'K-3')).toHaveCount(0);
-  expect(task()).toMatch(/· build · cancelled\n/);
+  expect(task()).toMatch(/· work · cancelled\n/);
   expect(task()).toMatch(/phase: build/);
 
   await page.click('#open-archive');
   await page.locator('.archive li.row', { hasText: 'K-3' }).locator('button:has-text("Restore")').click();
-  await expect(card(page, 'K-3').locator('.phase')).toHaveText('build');
+  await expect(card(page, 'K-3').locator('.phase')).toHaveText('work');
 });
 
 test('dismissing the cancel confirm keeps the work item', async () => {

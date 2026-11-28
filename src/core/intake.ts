@@ -86,13 +86,12 @@ ${t.raw.replace(/```/g, '`​``')}
 
 export function taskMd(
   t: Pick<Ticket, 'key' | 'title'>,
-  o: { track: string; phase: string; repo: string; branch: string; base: string; logLine: string },
+  o: { phase: string; repo: string; branch: string; base: string; logLine: string },
 ): string {
   const v = (s: string) => (/^[\s"']|[:#]\s|\s$/.test(s) ? JSON.stringify(s) : s);
   return `---
 key: ${t.key}
 title: ${v(t.title)}
-track: ${o.track}
 phase: ${o.phase}
 repo: ${v(o.repo)}
 branch: ${o.branch}

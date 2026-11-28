@@ -9,11 +9,11 @@ export const LANE_TITLE: Record<Lane, string> = {
   'in-review': 'In review',
 };
 
-/** ATT-1, first match wins. */
-export function deriveLane(statuses: SessionStatus[], reviewPhase: boolean): Lane {
+/** ATT-1, first match wins. VIEW-3: In review = nothing working and a doc I have not read yet. */
+export function deriveLane(statuses: SessionStatus[], unreadDoc: boolean): Lane {
   if (statuses.includes('needs-input')) return 'needs-me';
   if (statuses.includes('working')) return 'working';
-  if (reviewPhase) return 'in-review';
+  if (unreadDoc) return 'in-review';
   return 'idle';
 }
 

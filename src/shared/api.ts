@@ -8,7 +8,7 @@ import type { TaskFront } from '../core/task';
 import type { WhyAnswer } from '../core/why';
 import type { Mention } from '../core/coderefs';
 import type { Overview } from '../core/overview';
-import type { NextStep } from '../core/workflow';
+import type { NextStep } from '../core/flow';
 import type { RateLimits } from '../core/limits';
 import type { UsageSummary } from '../core/usage';
 
@@ -91,7 +91,7 @@ export interface OverviewView extends Overview {
     criteriaHtml: string | null;
     requirements: number | null;
   };
-  /** Title and first line of each doc (task.md left out). */
+  /** VIEW-1: title and first line of each doc (task.md left out), oldest first. */
   gists: Array<{ rel: string; name: string; title: string; gist: string }>;
 }
 
@@ -185,10 +185,8 @@ export interface CockpitApi {
 
   // work items
   startStep(item: string, prompt?: string): Promise<TabInfo | null>;
-  runTool(item: string): Promise<TabInfo | null>;
   phaseDone(item: string, note?: string): Promise<boolean>;
   moveTo(item: string, phase: string, note?: string): Promise<boolean>;
-  switchTrack(item: string, track: string, note?: string): Promise<boolean>;
   moveCard(card: string, lane: Lane): Promise<void>;
   /** WIP-1: make it the active item on its branch; `parkOthers` sends the ones in the way to the backlog. */
   activate(item: string, parkOthers?: boolean): Promise<{ ok: boolean; blockers: string[] }>;
@@ -204,11 +202,9 @@ export interface CockpitApi {
   detail(item: string): Promise<DetailView | null>;
   continueItem(item: string): Promise<TabInfo | null>;
   previewIntake(repo: string, text: string, title: string): Promise<IntakePreview | null>;
-  suggestTrack(text: string): Promise<string | null>;
-  intake(o: { text: string; title: string; repo: string; track: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string; status?: 'active' | 'backlog' }>;
+  intake(o: { text: string; title: string; repo: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string; status?: 'active' | 'backlog' }>;
   scanExisting(): Promise<ExistingItem[]>;
   addExisting(e: ExistingItem): Promise<void>;
-  openWorkflow(): Promise<void>;
   logNote(item: string, text: string): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;

@@ -1,37 +1,23 @@
 /**
- * The work item at a glance, from `task.md` (+ `handoff.md`): which phases are done, where we
- * are now, what happened last, and the log grouped by phase instead of one long list.
+ * The work item at a glance, from `task.md` (+ `handoff.md`): which step it is in, what happened
+ * last, and the log as one timeline (VIEW-2). The md files the agent wrote are its "phases".
  */
-import { DONE } from './workflow';
+import { DONE, normalizePhase } from './flow';
 import { parseTask, type TaskFront } from './task';
-
-export type Outcome = 'passed' | 'skipped' | 'open' | 'moved' | null;
 
 export interface OverviewEntry {
   /** "2026-11-28" or "2026-11-28 17:04"; empty when the entry has no date. */
   date: string;
-  /** Phase id the entry is about, or a word like "intake"/"triage" that isn't a phase. */
-  phase: string | null;
-  outcome: Outcome;
-  /** The entry without its date and phase. */
+  /** The leading word of the entry ("spec", "intake", "build"…), when it has one. */
+  topic: string | null;
+  /** The entry without its date and topic. */
   text: string;
-}
-
-export type PhaseState = 'done' | 'current' | 'todo' | 'skipped';
-
-export interface OverviewPhase {
-  id: string;
-  state: PhaseState;
-  /** The phase's own doc in the work item folder (spec.md for "spec"), if it exists. */
-  doc: string | null;
-  entries: OverviewEntry[];
 }
 
 export interface Overview {
   front: TaskFront;
-  phases: OverviewPhase[];
-  /** Entries before or outside the phases (intake, triage, notes without a phase). */
-  other: OverviewEntry[];
+  /** The log, oldest first. */
+  log: OverviewEntry[];
   latest: OverviewEntry | null;
   /** True when the latest entry says it waits for me. */
   waiting: boolean;
@@ -40,62 +26,30 @@ export interface Overview {
 
 const DATE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?$/;
 
-export function parseEntry(raw: string, phases: string[]): OverviewEntry {
+export function parseEntry(raw: string): OverviewEntry {
   const parts = raw.split(' · ');
   let date = '';
   if (DATE.test(parts[0]?.trim() ?? '')) date = parts.shift()!.trim();
-  let phase: string | null = null;
+  let topic: string | null = null;
   const head = parts[0]?.trim() ?? '';
-  const word = /^([A-Za-z][\w-]*)/.exec(head)?.[1] ?? null;
-  if (word && (phases.includes(word) || head === word || /^\w[\w-]*\s*(\(|→)/.test(head))) {
-    phase = word;
-    const rest = head.slice(word.length).trim();
-    parts[0] = rest;
-    if (!parts[0]) parts.shift();
+  if (parts.length > 1 && /^[A-Za-z][\w-]*$/.test(head)) {
+    topic = head;
+    parts.shift();
   }
-  const text = parts.join(' · ').trim();
-  return { date, phase, outcome: outcomeOf(text, raw), text };
+  return { date, topic, text: parts.join(' · ').trim() };
 }
 
-function outcomeOf(text: string, raw: string): Outcome {
-  const t = text.toLowerCase();
-  if (/\bskipped\b/.test(t)) return 'skipped';
-  if (/^(passed|done)\b|\bpassed\b|· done\b|^done/.test(t) || /\bdone\s*(→|·|$)/.test(t)) return 'passed';
-  if (/\bmoved\b|^→/.test(t) || /→ .*\(moved\)/.test(raw)) return 'moved';
-  if (/\bOPEN\b/.test(text) || /\b(waiting|paused)\b/i.test(text) || /^(next|started)\b/i.test(text)) return 'open';
-  return null;
-}
-
-/** Doc that belongs to a phase: "spec" → spec.md, "slice" → slices.md. */
-export function phaseDoc(phase: string, files: string[]): string | null {
-  const lower = files.map((f) => f.toLowerCase());
-  for (const name of [`${phase}.md`, `${phase}s.md`]) {
-    const i = lower.indexOf(name.toLowerCase());
-    if (i !== -1) return files[i];
-  }
-  return null;
-}
-
-export function buildOverview(taskMd: string, phases: string[], files: string[]): Overview {
+export function buildOverview(taskMd: string): Overview {
   const { front, log } = parseTask(taskMd);
-  const entries = log.map((l) => parseEntry(l.text.replace(/\n/g, ' '), phases));
-  const cur = front.phase === DONE ? phases.length : phases.indexOf(front.phase);
-  const out: OverviewPhase[] = phases.map((id, i) => {
-    const mine = entries.filter((e) => e.phase === id);
-    const last = mine[mine.length - 1];
-    let state: PhaseState = cur === -1 ? 'todo' : i < cur ? 'done' : i === cur ? 'current' : 'todo';
-    if (state === 'done' && last?.outcome === 'skipped') state = 'skipped';
-    return { id, state, doc: phaseDoc(id, files), entries: mine };
-  });
-  const other = entries.filter((e) => !e.phase || !phases.includes(e.phase));
+  const entries = log.map((l) => parseEntry(l.text.replace(/\n/g, ' ')));
   const latest = entries[entries.length - 1] ?? null;
+  const phase = normalizePhase(front.phase);
   return {
-    front,
-    phases: out,
-    other,
+    front: { ...front, phase },
+    log: entries,
     latest,
     waiting: !!latest && /\bwaiting\b|\bmy (ok|answer|pick|manual|check)/i.test(latest.text),
-    allDone: front.phase === DONE,
+    allDone: phase === DONE,
   };
 }
 
@@ -108,4 +62,11 @@ export function section(md: string, title: RegExp): string | null {
   while (end < lines.length && !/^#{1,2}\s+/.test(lines[end])) end++;
   const body = lines.slice(start + 1, end).join('\n').trim();
   return body || null;
+}
+
+/** VIEW-1: the agent's md files, oldest first (creation time, then name); task.md feeds the log, not the list. */
+export function orderDocs<T extends { name: string; created: number }>(docs: T[]): T[] {
+  return docs
+    .filter((d) => d.name.toLowerCase() !== 'task.md')
+    .sort((a, b) => a.created - b.created || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 }

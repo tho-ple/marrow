@@ -36,29 +36,9 @@ import {
 import { stepName } from './sessions';
 import type { StatusFile } from './status';
 import { appendLog, logLine, parseTask, setFront, type TaskFront } from './task';
-import {
-  DEFAULT_WORKFLOW,
-  findPhase,
-  findTrack,
-  isReviewPhase,
-  moveTo as moveToPhase,
-  nextStep,
-  parseWorkflow,
-  phaseDone as phaseDoneMove,
-  switchTrack as switchTrackMove,
-  type Move,
-  type NextStep,
-  type Workflow,
-} from './workflow';
+import { moveTo as moveToPhase, nextStep, normalizePhase, PHASES, phaseDone as phaseDoneMove, SPEC, type Move, type NextStep } from './flow';
 
 /** Everything the store touches on disk goes through this, so tests can count and fake it. */
-/** Result of a phase's `auto:` check; `note` is logged (first line). */
-export interface AutoResult {
-  pass: boolean;
-  note: string;
-}
-export type AutoRunner = (command: string, repo: string, key: string) => Promise<AutoResult>;
-
 export interface FsAdapter {
   readFile(p: string): Promise<string | null>;
   /** File names in a folder; [] if it doesn't exist. */
@@ -87,9 +67,8 @@ export interface ItemView {
   id: string;
   key: string;
   title: string;
-  track: string;
   phase: string;
-  /** The phases of its track, in order (for the progress). */
+  /** The fixed steps, in order (for the progress): spec, work. */
   phases: string[];
   repo: string;
   branch: string;
@@ -120,8 +99,6 @@ export interface BoardView {
   cards: SessionCard[];
   items: ItemView[];
   needsMe: number;
-  workflowError: string | null;
-  tracks: Array<{ id: string; phases: string[] }>;
 }
 
 export type StoreEvent =
@@ -148,9 +125,8 @@ export class Store {
   registry: Registry = emptyRegistry();
   links: Links = emptyLinks();
   placements: Record<string, Placement> = {};
-  workflow: Workflow = { tracks: [] };
-  workflowError: string | null = null;
-  private repoWorkflows = new Map<string, Workflow>();
+  /** VIEW-3: items with an md file that is new or changed since I last read it (main keeps this up to date). */
+  private unread = new Set<string>();
   items = new Map<string, ItemState>();
   live = new Map<string, StatusFile>();
   /**
@@ -163,7 +139,6 @@ export class Store {
   private itemWatch = new Map<string, () => void>();
   private listeners: Array<(e: StoreEvent) => void> = [];
   watched: string[] = [];
-  private autoRunner: AutoRunner | null = null;
 
   constructor(
     private fs: FsAdapter,
@@ -203,42 +178,10 @@ export class Store {
     this.registry = await this.readJson(this.p('items.json'), emptyRegistry());
     this.links = { ...emptyLinks(), ...(await this.readJson(this.p('links.json'), emptyLinks())) };
     this.placements = await this.readJson(this.p('board.json'), {});
-    await this.loadWorkflow();
     for (const ref of activeItems(this.registry)) await this.loadItem(ref);
     for (const name of await this.fs.readdir(this.sessionsDir)) {
       if (name.endsWith('.json')) await this.readSession(name, false);
     }
-  }
-
-  async loadWorkflow(): Promise<void> {
-    let text = await this.fs.readFile(this.p('workflow.yaml'));
-    if (text === null) {
-      text = DEFAULT_WORKFLOW;
-      await this.fs.writeFile(this.p('workflow.yaml'), text);
-    }
-    const r = parseWorkflow(text);
-    // A broken file keeps the last good version active.
-    if (r.ok) {
-      this.workflow = r.workflow;
-      this.workflowError = null;
-    } else {
-      this.workflowError = `workflow.yaml ${r.error}`;
-    }
-  }
-
-  private async loadRepoWorkflow(repo: string): Promise<void> {
-    const text = await this.fs.readFile(path.join(repo, '.work', 'workflow.yaml'));
-    if (text === null) {
-      this.repoWorkflows.delete(repo.toLowerCase());
-      return;
-    }
-    const r = parseWorkflow(text);
-    if (r.ok) this.repoWorkflows.set(repo.toLowerCase(), r.workflow);
-    else this.workflowError = `${repo}\\.work\\workflow.yaml ${r.error}`;
-  }
-
-  workflowFor(repo: string): Workflow {
-    return this.repoWorkflows.get(repo.toLowerCase()) ?? this.workflow;
   }
 
   private async loadItem(ref: ItemRef): Promise<void> {
@@ -249,10 +192,9 @@ export class Store {
     this.items.set(refId(ref), {
       ref,
       md,
-      front: { ...front, key: front.key || ref.key, title: front.title || ref.title, repo: front.repo || ref.repo },
+      front: { ...front, phase: normalizePhase(front.phase), key: front.key || ref.key, title: front.title || ref.title, repo: front.repo || ref.repo },
       hasHandoff: files.includes('handoff.md'),
     });
-    if (!this.repoWorkflows.has(ref.repo.toLowerCase())) await this.loadRepoWorkflow(ref.repo);
     if (this.stops.length > 0) this.watchItem(ref);
   }
 
@@ -299,7 +241,6 @@ export class Store {
     this.watched = [this.dataDir, this.sessionsDir];
     this.stops.push(
       this.fs.watch(this.dataDir, (file) => {
-        if (file === 'workflow.yaml') void this.loadWorkflow().then(() => this.emit({ kind: 'changed' }));
         if (file === 'items.json') void this.reloadRegistry().then((changed) => changed && this.emit({ kind: 'changed' }));
       }),
       this.fs.watch(this.sessionsDir, (file) => {
@@ -362,7 +303,8 @@ export class Store {
         if (file === 'task.md' || file === null) {
           const md = (await this.fs.readFile(path.join(dir, 'task.md'))) ?? st.md;
           st.md = md;
-          st.front = { ...st.front, ...parseTask(md).front };
+          const front = parseTask(md).front;
+          st.front = { ...st.front, ...front, phase: normalizePhase(front.phase) };
         }
         if (file === 'handoff.md' || file === null) st.hasHandoff = (await this.fs.readdir(dir)).includes('handoff.md');
         if (file && file.endsWith('.md')) {
@@ -464,20 +406,18 @@ export class Store {
     const items: ItemView[] = [];
     for (const [id, st] of this.items) {
       const sessions = byItem.get(id) ?? [];
-      const wf = this.workflowFor(st.ref.repo);
       const mine = slots.find((x) => x.id === id)!;
       items.push({
         id,
         key: st.front.key,
         title: st.front.title,
-        track: st.front.track,
         phase: st.front.phase,
-        phases: findTrack(wf, st.front.track)?.phases.map((p) => p.id) ?? [],
+        phases: PHASES,
         repo: st.ref.repo,
         branch: st.front.branch,
         status: mine.status,
         crowdedBy: holdsSlot(mine) ? slotHolders(slots, id, mine.slot) : [],
-        next: nextStep(wf, st.front.track, st.front.phase, st.front.key),
+        next: nextStep(st.front.phase, st.front.key),
         sessions: sessions.map(sv),
         hasHandoff: st.hasHandoff,
         canArchive: canArchive(st.front.phase),
@@ -492,8 +432,7 @@ export class Store {
       const id = `session:${s.id}`;
       const itemId = sessionItem.get(s.id) ?? null;
       const st = itemId ? this.items.get(itemId) : undefined;
-      const review = st ? isReviewPhase(this.workflowFor(st.ref.repo), st.front.track, st.front.phase) : false;
-      const pl = place(this.placements[id], deriveLane([s.status], review));
+      const pl = place(this.placements[id], deriveLane([s.status], !!itemId && this.unread.has(itemId)));
       this.placements[id] = pl;
       cards.push({ id, lane: pl.lane, session: sv(s), item: st ? itemId : null, key: st?.front.key ?? null, phase: st?.front.phase ?? null, updatedAt: s.updatedAt });
     }
@@ -505,14 +444,7 @@ export class Store {
     cards.sort((a, b) => LANES.indexOf(a.lane) - LANES.indexOf(b.lane) || b.updatedAt.localeCompare(a.updatedAt) || a.session.name.localeCompare(b.session.name));
     // Active first, then the backlog; within each the one touched last on top.
     items.sort((a, b) => Number(a.status === 'backlog') - Number(b.status === 'backlog') || b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
-    const wf = this.workflow;
-    return {
-      cards,
-      items,
-      needsMe: cards.filter((c) => c.lane === 'needs-me').length,
-      workflowError: this.workflowError,
-      tracks: wf.tracks.map((t) => ({ id: t.id, phases: t.phases.map((p) => p.id) })),
-    };
+    return { cards, items, needsMe: cards.filter((c) => c.lane === 'needs-me').length };
   }
 
   private slotItems() {
@@ -606,64 +538,33 @@ export class Store {
   private async applyMove(item: string, move: Move | null, note?: string): Promise<boolean> {
     const st = this.items.get(item);
     if (!st || !move) return false;
-    let md = setFront(await this.freshTask(st), { track: move.track, phase: move.phase });
+    let md = setFront(await this.freshTask(st), { phase: move.phase });
     md = appendLog(md, logLine(this.now(), move.what, note));
     await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
     st.md = md;
-    st.front = { ...st.front, track: move.track, phase: move.phase };
+    st.front = { ...st.front, phase: move.phase };
     this.emit({ kind: 'changed' });
     return true;
   }
 
-  async phaseDone(item: string, note?: string): Promise<boolean> {
+  /** FLOW-2, FLOW-3: spec ok → work, done → done. Nothing checks the move. */
+  phaseDone(item: string, note?: string): Promise<boolean> {
     const st = this.items.get(item);
-    if (!st) return false;
-    const ok = await this.applyMove(item, phaseDoneMove(this.workflowFor(st.ref.repo), st.front.track, st.front.phase), note);
-    if (ok) await this.runAuto(item);
-    return ok;
-  }
-
-  /** Sets who runs a phase's `auto:` check (main: Cockpit's CLI in-process or a shell command). */
-  setAutoRunner(run: AutoRunner | null): void {
-    this.autoRunner = run;
-  }
-
-  /**
-   * "Phase done" landed on a phase with an `auto:` check: run it. It passes → the phase is
-   * passed and logged, and the next one is checked too. It fails → the phase stays, and the
-   * log says why, so the card's skill button is the next step.
-   */
-  private async runAuto(item: string): Promise<void> {
-    for (let i = 0; i < 10 && this.autoRunner; i++) {
-      const st = this.items.get(item);
-      if (!st) return;
-      const wf = this.workflowFor(st.ref.repo);
-      const p = findPhase(wf, st.front.track, st.front.phase);
-      if (!p?.auto) return;
-      let r: AutoResult;
-      try {
-        r = await this.autoRunner(p.auto, st.ref.repo, st.ref.key);
-      } catch (e) {
-        r = { pass: false, note: `auto check failed to run: ${String((e as Error)?.message ?? e)}` };
-      }
-      const note = r.note.split('\n')[0].trim();
-      if (!r.pass) {
-        await this.log(item, `${p.id} · auto check`, note);
-        return;
-      }
-      const move = phaseDoneMove(wf, st.front.track, st.front.phase);
-      if (!(await this.applyMove(item, { ...move, what: move.what.replace(' · done', ' · auto-passed') }, note))) return;
-    }
+    if (!st) return Promise.resolve(false);
+    return this.applyMove(item, phaseDoneMove(st.front.phase), note);
   }
   moveTo(item: string, phase: string, note?: string): Promise<boolean> {
     const st = this.items.get(item);
     if (!st) return Promise.resolve(false);
-    return this.applyMove(item, moveToPhase(this.workflowFor(st.ref.repo), st.front.track, st.front.phase, phase), note);
+    return this.applyMove(item, moveToPhase(st.front.phase, phase), note);
   }
-  switchTrack(item: string, track: string, note?: string): Promise<boolean> {
-    const st = this.items.get(item);
-    if (!st) return Promise.resolve(false);
-    return this.applyMove(item, switchTrackMove(this.workflowFor(st.ref.repo), st.front, track), note);
+
+  /** VIEW-3: main tells the store whether an item has a doc I haven't read as it is now. */
+  setUnread(item: string, unread: boolean): void {
+    if (this.unread.has(item) === unread) return;
+    if (unread) this.unread.add(item);
+    else this.unread.delete(item);
+    this.emit({ kind: 'changed' });
   }
 
   /** Logs something that isn't a phase move (a hand-off, a tool run). */
@@ -739,11 +640,8 @@ export class Store {
    * New work item from any text: a pasted Jira ticket, a prompt, a note, or nothing at all
    * (then the title, or a made-up key, names it).
    */
-  async intake(o: { text: string; title?: string; repo: string; track: string; branch: string; base: string }): Promise<{ ok: true; item: string; key: string; status: ItemStatus } | { ok: false; error: string }> {
+  async intake(o: { text: string; title?: string; repo: string; branch: string; base: string }): Promise<{ ok: true; item: string; key: string; status: ItemStatus } | { ok: false; error: string }> {
     const plan = planIntake(o.text, o.title ?? '', path.basename(o.repo), await this.keysIn(o.repo));
-    const wf = this.workflowFor(o.repo);
-    const track = findTrack(wf, o.track);
-    if (!track) return { ok: false, error: `Unknown track "${o.track}".` };
     const dir = workDir({ repo: o.repo, key: plan.key });
     if ((await this.fs.readFile(path.join(dir, 'task.md'))) !== null) {
       return { ok: false, error: `${plan.key} already exists in this repo. Pick it under "Existing".` };
@@ -755,7 +653,7 @@ export class Store {
     else if (plan.ticket) await this.fs.writeFile(path.join(dir, 'ticket.md'), freeTicketMd(plan.key, plan.title, plan.ticket, today));
     await this.fs.writeFile(
       path.join(dir, 'task.md'),
-      taskMd({ key: plan.key, title: plan.title }, { track: track.id, phase: track.phases[0].id, repo: o.repo, branch: o.branch, base: o.base, logLine: logLine(now, `intake · track ${track.id}`) }),
+      taskMd({ key: plan.key, title: plan.title }, { phase: SPEC, repo: o.repo, branch: o.branch, base: o.base, logLine: logLine(now, 'intake') }),
     );
     const r = await this.addExisting(o.repo, plan.key, plan.title);
     // WIP-1: with another item active on this branch the new one waits in the backlog.

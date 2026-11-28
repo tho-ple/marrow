@@ -28,6 +28,8 @@ await Promise.all([
 ]);
 
 await Promise.all([
+  // What agents know about Cockpit (NOTE-1): copied to the data folder on start.
+  cp('cockpit.md', 'dist/cockpit.md'),
   cp('src/renderer/index.html', 'dist/renderer/index.html'),
   cp('src/renderer/styles.css', 'dist/renderer/styles.css'),
   cp('node_modules/@xterm/xterm/css/xterm.css', 'dist/renderer/xterm.css'),

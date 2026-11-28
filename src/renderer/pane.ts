@@ -9,6 +9,7 @@ import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
 import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
+import { doneLabel } from '../core/flow';
 import { ensureActive, phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
@@ -26,10 +27,10 @@ const newId = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`;
 export class Pane {
   readonly el: HTMLElement;
   private title = h('div.pane-title');
-  private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: phases, last step, what is next, and its docs (from task.md)' });
+  private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: its step, what happened last, the docs the agent wrote and the log' });
   private diffBtn = h('button.pane-diff', { text: 'Changes', title: 'Live diff of the working tree against the work item’s base, with what the docs say about each file' });
-  private specLabel = h('span.pane-spec', { text: 'spec.md', title: 'In the spec phase the pane shows the spec; the overview comes once the spec is done' });
-  private specDoneBtn = h('button.mini.pane-spec-done', { text: '✓ spec done', title: 'Mark the spec phase done; the pane then shows the overview' });
+  private specLabel = h('span.pane-spec', { text: 'spec.md', title: 'While the spec is written the pane shows only the spec; the overview comes after your ok' });
+  private specDoneBtn = h('button.mini.pane-spec-done', { text: '✓ spec ok', title: 'The spec is agreed: the item moves to work, and the pane shows the overview' });
   private scroll = h('div.pane-scroll');
   private content = h('article.pane-content');
   private tray = h('div.pane-tray');
@@ -306,24 +307,20 @@ export class Pane {
       return;
     }
     const top = keep ? this.scroll.scrollTop : 0;
-    const openPhases = keep ? new Set([...this.content.querySelectorAll<HTMLDetailsElement>('details.ov-phase[open]')].map((d) => d.dataset.phase)) : null;
-    this.renderOverview(o, openPhases);
+    this.renderOverview(o);
     this.scroll.scrollTop = top;
     await this.linkCode(this.content.querySelector<HTMLElement>('.ov'), n);
   }
 
-  private renderOverview(o: OverviewView, openPhases: Set<string | undefined> | null): void {
+  private renderOverview(o: OverviewView): void {
     const f = o.front;
-    const cur = o.phases.find((p) => p.state === 'current');
-    const done = o.phases.filter((p) => p.state === 'done' || p.state === 'skipped').length;
     const card = this.item ? cardOf(this.item) : undefined;
     const live = card?.sessions ?? [];
 
     const nextButtons: HTMLElement[] = [];
-    if (card && o.next) {
-      if (o.next.kind === 'skill') nextButtons.push(h('button.mini.primary', { text: `start ${o.next.command}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.startStep(card.id)) }));
-      if (o.next.kind === 'tool') nextButtons.push(h('button.mini.primary', { text: `run ${o.next.command}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.runTool(card.id)) }));
-      if (o.next.kind !== 'done' && o.next.kind !== 'unknown') nextButtons.push(h('button.mini', { text: `✓ ${f.phase} done`, onclick: () => void phaseDone(card) }));
+    if (card && o.next && o.next.kind !== 'done') {
+      nextButtons.push(h('button.mini.primary', { text: o.next.kind === 'skill' ? `start ${o.next.command}` : 'start a work session', title: o.next.command, onclick: async () => (await ensureActive(card)) && actions.opened(await api.startStep(card.id)) }));
+      nextButtons.push(h('button.mini', { text: `✓ ${doneLabel(f.phase)}`, onclick: () => void phaseDone(card) }));
     }
     const sanitized = (html: string) => {
       const d = h('div.markdown.small-md');
@@ -338,12 +335,11 @@ export class Pane {
         'div.ov-now-head',
         {},
         h('span.ov-label', { text: 'Now' }),
-        h('strong.ov-phase-name', { text: o.allDone ? 'all phases done' : (cur?.id ?? f.phase) }),
-        h('span.muted', { text: `${done}/${o.phases.length} phases done` }),
+        h('strong.ov-phase-name', { text: f.phase }),
         o.waiting ? h('span.tag.wait', { text: 'waiting for you' }) : null,
         live.length ? h('span.tag.live', { text: `${live.length} live session${live.length === 1 ? '' : 's'}` }) : null,
       ),
-      o.latest ? h('div.ov-latest', {}, h('span.muted.small', { text: `last: ${o.latest.date}${o.latest.phase ? ` · ${o.latest.phase}` : ''}` }), h('div', { text: o.latest.text })) : null,
+      o.latest ? h('div.ov-latest', {}, h('span.muted.small', { text: `last: ${o.latest.date}${o.latest.topic ? ` · ${o.latest.topic}` : ''}` }), h('div', { text: o.latest.text })) : null,
       o.next || nextButtons.length ? h('div.ov-next', {}, h('span.next-label', { text: o.next?.label ?? '' }), h('span.next-actions', {}, nextButtons)) : null,
       o.handoff && (o.handoff.next || o.handoff.open)
         ? h(
@@ -356,41 +352,19 @@ export class Pane {
         : null,
     );
 
-    const mark = { done: '✓', skipped: '↷', current: '●', todo: '○' } as const;
-    const entry = (e: OverviewView['phases'][number]['entries'][number]) =>
-      h('li', {}, h('span.ov-date', { text: e.date }), e.outcome ? h('span.tag', { class: `o-${e.outcome}`, text: e.outcome }) : null, h('span.ov-text', { text: e.text || '·' }));
+    // VIEW-2: the log as one timeline, newest first.
+    const timeline = o.log.length
+      ? h(
+          'ol.ov-log.ov-timeline',
+          {},
+          o.log
+            .slice()
+            .reverse()
+            .map((e) => h('li', {}, h('span.ov-date', { text: e.date }), e.topic ? h('span.tag', { text: e.topic }) : null, h('span.ov-text', { text: e.text || '·' }))),
+        )
+      : h('p.muted.small', { text: 'Nothing logged yet.' });
 
-    const phases = h(
-      'ol.ov-phases',
-      {},
-      o.phases.map((p) => {
-        const last = p.entries[p.entries.length - 1];
-        const open = openPhases ? openPhases.has(p.id) : p.state === 'current';
-        const det = h(
-          'details.ov-phase',
-          { class: `st-${p.state}`, 'data-phase': p.id },
-          h(
-            'summary',
-            {},
-            h('span.ov-mark', { text: mark[p.state] }),
-            h('span.ov-pname', { text: p.id }),
-            p.doc ? this.docButton(p.doc, p.doc.split('/').pop()!, true) : null,
-            h('span.spacer'),
-            p.entries.length ? h('span.muted.small', { text: `${p.entries.length} entr${p.entries.length === 1 ? 'y' : 'ies'}${last?.date ? ` · ${last.date}` : ''}` }) : h('span.muted.small', { text: p.state === 'todo' ? '' : 'no log' }),
-          ),
-          p.entries.length ? h('ul.ov-log', {}, p.entries.map(entry)) : h('p.muted.small', { text: 'Nothing logged for this phase.' }),
-        );
-        det.open = open && p.entries.length > 0;
-        return h('li', {}, det);
-      }),
-    );
-
-    const other = o.other.length
-      ? h('details.ov-phase.ov-other', { 'data-phase': '#other' }, h('summary', {}, h('span.ov-mark', { text: '·' }), h('span.ov-pname', { text: 'outside the phases' }), h('span.spacer'), h('span.muted.small', { text: `${o.other.length}` })), h('ul.ov-log', {}, o.other.map(entry)))
-      : null;
-    if (other && openPhases?.has('#other')) (other as HTMLDetailsElement).open = true;
-
-    // What the work item is about. Not every item runs the full workflow, so without a spec the
+    // What the work item is about. Without a spec the
     // ticket stands in, and the view says so.
     const b = o.brief;
     const fromLink = (rel: string) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text: rel.split('/').pop()! });
@@ -433,12 +407,9 @@ export class Pane {
         'div.ov',
         {},
         h('h1.ov-title', {}, h('span.key', { text: f.key }), ' ', f.title),
-        h('div.ov-meta', {}, h('span', { text: `track ${f.track}` }), f.branch ? h('span', { text: `branch ${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
+        h('div.ov-meta', {}, f.branch ? h('span', { text: `branch ${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
         what,
         now,
-        h('h2.ov-h', { text: 'Phases' }),
-        phases,
-        other,
         gists.length
           ? h(
               'div.ov-docs',
@@ -458,6 +429,8 @@ export class Pane {
               ),
             )
           : null,
+        h('h2.ov-h', { text: 'Log' }),
+        timeline,
         taskRel ? h('p.muted.small', {}, h('a', { href: '#', 'data-jump-doc': taskRel, 'data-jump-line': '0', text: 'task.md as written' })) : null,
       ),
     );
@@ -495,17 +468,11 @@ export class Pane {
     this.content.replaceChildren(...([path, note, meta, body].filter(Boolean) as HTMLElement[]));
   }
 
-  /** Lines and approx. tokens; spec.md and testplan.md also show their budget and warn over it (COCKPIT-3). */
+  /** Lines and approx. tokens, for a sense of size. */
   private sizeTag(doc: OpenedDoc): HTMLElement {
-    const { lines, tokens, budget, over } = doc.size;
+    const { lines, tokens } = doc.size;
     const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-    const text = `${lines} lines · ~${fmt(tokens)}${budget ? ` / ${fmt(budget)}` : ''} tokens${over ? ' · over budget' : ''}`;
-    const title = budget
-      ? over
-        ? `About ${tokens} tokens, budget ${budget}. The agent re-reads this doc in later phases and sessions, so every extra line is paid again. Cut prose, keep the IDs, paths and Done when: lines.`
-        : `About ${tokens} tokens of a ${budget} budget. The agent re-reads this doc in later phases and sessions.`
-      : `About ${tokens} tokens (characters / 4)`;
-    return h('span.doc-size', { class: over ? 'over' : '', title, text });
+    return h('span.doc-size', { title: `About ${tokens} tokens (characters / 4)`, text: `${lines} lines · ~${fmt(tokens)} tokens` });
   }
 
   private async renderMermaid(): Promise<void> {

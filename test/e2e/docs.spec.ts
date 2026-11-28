@@ -23,19 +23,18 @@ test('docs render with code and Mermaid, and update when the file changes', asyn
   await expect(content).toContainText('Edited paragraph about tabs.');
 });
 
-test('the pane shows the doc size, and warns when spec.md grows past its budget', async () => {
+test('the pane shows the doc size, and no budget or warning for any doc (DROP-1)', async () => {
   const long = '# Spec\n\n' + Array.from({ length: 300 }, (_, i) => `- REQ-${i} the app does thing number ${i} for the user.`).join('\n') + '\n';
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
   await card(page, 'K-1').locator('button[title="Docs"]').click();
   const size = page.locator('.pane-content .doc-size');
   await expect(size).toContainText('lines');
-  await expect(size).toContainText('/ 2.5k tokens');
-  await expect(size).not.toHaveClass(/over/);
+  await expect(size).not.toContainText('/ 2.5k');
   writeFileSync(path.join(c.projects, 'shop', '.work', 'K-1', 'spec.md'), long);
-  await expect(size).toHaveClass(/over/);
   await expect(size).toContainText('302 lines');
-  await expect(size).toContainText('over budget');
+  await expect(size).not.toHaveClass(/over/);
+  await expect(size).not.toContainText('budget');
 });
 
 test('once the spec is done the pane switches to the overview, with Overview and Changes as its only tabs', async () => {

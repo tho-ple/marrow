@@ -1,5 +1,5 @@
 /**
- * `task.md`: frontmatter (key, title, track, phase, repo, branch, base) and the log.
+ * `task.md`: frontmatter (key, title, phase, repo, branch, base; old items may carry a track) and the log.
  * Edits are made on the text, so everything else in the file (hand-kept notes, comments)
  * stays byte for byte (FLOW-8, "every file readable and fixable by hand").
  */

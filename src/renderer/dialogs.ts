@@ -102,28 +102,10 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
   const keyLine = h('div.preview.muted', { text: 'Choose a repo.' });
   const repoFilter = h('input', { type: 'text', placeholder: 'Filter repos…' });
   const repoList = h('ul.pick-list.short');
-  // Tracks as buttons, not a dropdown: all choices visible, one click.
-  const track = { value: state.board.tracks[0]?.id ?? '' };
-  const trackBtns = h('div.track-choice', { role: 'radiogroup', 'aria-label': 'Track' });
-  const pickTrack = (id: string) => {
-    track.value = id;
-    for (const b of trackBtns.children) {
-      const on = (b as HTMLElement).dataset.track === id;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-checked', String(on));
-    }
-  };
-  const suggest = h('button.link', { text: 'Ask Claude', title: 'Claude suggests a track (runs claude -p)' });
-  const suggestion = h('span.muted.small');
   const gitignore = h('input', { type: 'checkbox', checked: true });
   const error = h('p.error.hidden');
   let repo: ProjectFolder | null = null;
   let repos: ProjectFolder[] = [];
-
-  for (const t of state.board.tracks) {
-    trackBtns.append(h('button.track-btn', { type: 'button', role: 'radio', 'data-track': t.id, text: t.id, title: t.phases.join(' → '), onclick: () => pickTrack(t.id) }));
-  }
-  pickTrack(track.value);
 
   let t: number | undefined;
   const preview = () => {
@@ -165,14 +147,6 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
   repoFilter.addEventListener('input', () => void loadRepos());
   text.addEventListener('input', preview);
   title.addEventListener('input', preview);
-  suggest.addEventListener('click', async () => {
-    suggestion.textContent = 'asking…';
-    suggest.setAttribute('disabled', '');
-    const s = await api.suggestTrack(`${title.value}\n${text.value}`);
-    suggest.removeAttribute('disabled');
-    suggestion.textContent = s ? `Claude suggests: ${s}` : 'No suggestion.';
-    if (s) pickTrack(s);
-  });
 
   const create = async (andStart: boolean) => {
     error.classList.add('hidden');
@@ -181,7 +155,7 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
       error.classList.remove('hidden');
       return;
     }
-    const r = await api.intake({ text: text.value, title: title.value, repo: repo.path, track: track.value, gitignore: gitignore.checked });
+    const r = await api.intake({ text: text.value, title: title.value, repo: repo.path, gitignore: gitignore.checked });
     if (!r.ok || !r.item) {
       error.textContent = r.error ?? 'Could not create the work item.';
       error.classList.remove('hidden');
@@ -192,20 +166,18 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
       toast(r.status === 'backlog' ? `${r.key} created in the backlog: another work item is active on this branch.` : `${r.key} created.`);
       return;
     }
-    // The phase skill reads ticket.md; a phase without a skill starts with the text itself.
+    // A new item starts with /spec, which reads ticket.md.
     await actions.refreshBoard();
     const card = state.board.items.find((c) => c.id === r.item);
     if (card && !(await ensureActive(card))) {
       toast(`${r.key} waits in the backlog.`);
       return;
     }
-    const prompt = card?.next?.kind === 'skill' ? undefined : text.value.trim() || undefined;
-    actions.opened(await api.startStep(r.item, prompt));
+    actions.opened(await api.startStep(r.item));
   };
 
   paneNew.append(
     h('label', {}, 'Repo', repoFilter, repoList),
-    h('div.field', {}, h('span.field-label', { text: 'Track' }), h('div.row', {}, trackBtns, suggest, suggestion)),
     h('label', {}, 'Prompt or ticket', text),
     h('label', {}, 'Title', title),
     keyLine,
@@ -216,7 +188,7 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
       {},
       h('span.spacer'),
       h('button', { text: 'Create', title: 'Put it on the board, start nothing', onclick: () => void create(false) }),
-      h('button.primary', { text: 'Create and start', title: 'Start the first phase in a Claude tab', onclick: () => void create(true) }),
+      h('button.primary', { text: 'Create and start', title: 'Start /spec in a Claude tab', onclick: () => void create(true) }),
     ),
   );
 
@@ -252,14 +224,13 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
 
 export const existingDialog = () => intakeDialog('existing');
 
-// ---------- detail (ATT-6, FLOW-6, FLOW-9) ----------
+// ---------- detail (ATT-6) ----------
 
 export async function detailDialog(item: string): Promise<void> {
   const d = await api.detail(item);
   if (!d) return;
   const card = state.board.items.find((c) => c.id === item);
-  const tracks = state.board.tracks;
-  const phases = tracks.find((t) => t.id === d.front.track)?.phases ?? [];
+  const phases = ['spec', 'work', 'done'];
 
   const steps = h(
     'ul.steps',
@@ -282,15 +253,12 @@ export async function detailDialog(item: string): Promise<void> {
   );
 
   const note = h('input', { type: 'text', placeholder: 'Note (optional)' });
-  const phaseSel = h('select', {}, [...phases, 'done'].map((p) => h('option', { value: p, text: p, selected: p === d.front.phase })));
-  const trackSel = h('select', {}, tracks.map((t) => h('option', { value: t.id, text: t.id, selected: t.id === d.front.track })));
+  const phaseSel = h('select', {}, phases.map((p) => h('option', { value: p, text: p, selected: p === d.front.phase })));
   const moves = h(
     'div.moves',
     {},
-    h('label', {}, 'Phase', phaseSel),
+    h('label', {}, 'Step', phaseSel),
     h('button', { text: 'Move', onclick: async () => (await api.moveTo(item, phaseSel.value, note.value), close(), toast(`Moved to ${phaseSel.value}.`)) }),
-    h('label', {}, 'Track', trackSel),
-    h('button', { text: 'Switch track', onclick: async () => (await api.switchTrack(item, trackSel.value, note.value), close(), toast(`Switched to ${trackSel.value}.`)) }),
     note,
   );
 
@@ -309,7 +277,7 @@ export async function detailDialog(item: string): Promise<void> {
     h(
       'div.detail-meta',
       {},
-      h('span', { text: `${d.front.track} · ${d.front.phase}` }),
+      h('span', { text: d.front.phase }),
       h('span.muted', { text: d.repo }),
       d.front.branch ? h('span.muted', { text: `branch ${d.front.branch} → ${d.front.base}` }) : null,
       h('span.spacer'),
@@ -329,7 +297,7 @@ export async function detailDialog(item: string): Promise<void> {
 
 // ---------- cancel ----------
 
-/** Cancel skips the workflow: any phase, one confirm, logged, restorable from the archive. */
+/** Cancel: any step, one confirm, logged, restorable from the archive. */
 export async function cancelCard(card: Pick<ItemView, 'id' | 'key' | 'title' | 'sessions'>): Promise<boolean> {
   const running = card.sessions.length ? ` Its ${card.sessions.length} running session${card.sessions.length === 1 ? '' : 's'} stay open as ad-hoc cards.` : '';
   const ok = await confirmBox('Cancel work item', `Cancel ${card.key} “${card.title}”? It leaves the board; you can restore it from the archive.${running}`, 'Cancel work item');
@@ -388,7 +356,6 @@ export async function settingsDialog(): Promise<void> {
     h('label', {}, 'Projects folder (for new tabs and repos)', root),
     h('label.check', {}, notify, ' Windows notification when a session needs input'),
     h('label', {}, 'Editor for code links (rider64.exe, code, …)', editor, found),
-    h('div.row', {}, h('button', { text: 'Edit workflow.yaml', onclick: () => api.openWorkflow() })),
     h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim() }), close()) })),
   );
   const close = modal('Settings', body);

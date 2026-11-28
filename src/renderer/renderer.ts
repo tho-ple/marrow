@@ -1,4 +1,5 @@
 import type { MainEvent, TabInfo } from '../shared/api';
+import { doneLabel } from '../core/flow';
 import { actions } from './actions';
 import { renderBoard } from './board';
 import { archiveDialog, detailDialog, folderPicker, intakeDialog, settingsDialog } from './dialogs';
@@ -219,15 +220,15 @@ api.on((e: MainEvent) => {
       void pane.onDiffChanged(e.item);
       break;
     case 'step-ended': {
-      // FLOW-5: closing a step offers to mark the phase done too — only the phase the step
-      // was started for. A step from an earlier phase (or with no phase) says nothing about this one.
+      // Closing a session offers the next move (spec ok, or done), only for the step the session
+      // was started in. A session from an earlier step (or none) says nothing about this one.
       const card = cardOf(e.item);
       if (!card || !card.phase || card.phase === 'done') break;
       if (e.phase !== card.phase) break;
       const name = e.name.length > 40 ? `${e.name.slice(0, 39)}…` : e.name;
-      toast(`Step “${name}” closed. ${card.key}: ${card.phase} done too?`, [
+      toast(`Session “${name}” closed. ${card.key}: ${doneLabel(card.phase)}?`, [
         {
-          label: `${card.phase} done`,
+          label: doneLabel(card.phase),
           primary: true,
           run: async () => {
             await api.phaseDone(card.id);

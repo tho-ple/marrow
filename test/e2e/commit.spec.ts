@@ -30,7 +30,7 @@ test('a step that leaves code changed proposes a commit; I tick what I viewed an
   // A step runs and changes code (written here, as the session would), then ends.
   await card(page, 'K-1').locator('button:has-text("start")').click();
   const tab = await activeView(page);
-  await waitForText(page, tab, 'stub got: /build K-1');
+  await waitForText(page, tab, 'stub got: Work on K-1: build it from .work/K-1/spec.md.');
   writeFileSync(path.join(repo, 'src', 'orders.ts'), 'export const orders = [];\nexport const toCsv = () => "";\n');
   writeFileSync(path.join(repo, 'src', 'export.ts'), 'export const button = true;\n');
   await page.locator(`.term[data-tab="${tab}"] .xterm`).click();

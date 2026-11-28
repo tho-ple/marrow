@@ -3,7 +3,7 @@
   "productName": "Cockpit",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic coding terminal with a guided workflow",
+  "description": "Agentic coding terminal: a canvas for reviewing what a spec-driven agent writes",
   "main": "dist/main.js",
   "scripts": {
     "build": "node build.mjs",
