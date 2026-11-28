@@ -1,5 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
+import brandTheme from '../../assets/brand/xterm-theme.json';
 import { api, h } from './dom';
 
 interface Term {
@@ -12,14 +13,22 @@ interface Term {
 const terms = new Map<string, Term>();
 const early = new Map<string, string[]>();
 
-const theme = { background: '#15171a', foreground: '#e3e6ea', cursor: '#e3e6ea', selectionBackground: '#264f78' };
+// TERM-1: the brand kit's xterm theme, as it is (D2).
+export const theme: ITheme = { ...brandTheme };
+
+// TERM-2: the kit's mono stack (JetBrains Mono, bundled). xterm measures the cell size when it
+// opens, so a terminal opened before the font has loaded switches to it once it is there.
+const mono = () => getComputedStyle(document.documentElement).getPropertyValue('--marrow-font-mono').trim() || 'monospace';
+let fontReady = false;
+const fontLoad = document.fonts.load("13px 'JetBrains Mono'").then(() => void (fontReady = true));
 
 export function createTerm(tab: string, host: HTMLElement): HTMLElement {
   const el = h('div.term', { 'data-tab': tab });
   host.append(el);
   const term = new Terminal({
-    fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, monospace",
+    fontFamily: fontReady ? mono() : 'monospace',
     fontSize: 13,
+    lineHeight: 1.45,
     cursorBlink: true,
     allowProposedApi: true,
     scrollback: 10000,
@@ -63,6 +72,10 @@ export function createTerm(tab: string, host: HTMLElement): HTMLElement {
     if (el.offsetParent !== null) safeFit(fit);
   });
   ro.observe(el);
+  if (!fontReady) void fontLoad.then(() => {
+    term.options.fontFamily = mono();
+    if (el.offsetParent !== null) safeFit(fit);
+  });
   terms.set(tab, { term, fit, el, ro });
   for (const d of early.get(tab) ?? []) term.write(d);
   early.delete(tab);
@@ -124,4 +137,12 @@ export function termText(tab: string): string {
 export function termSize(tab: string): { cols: number; rows: number } | null {
   const t = terms.get(tab);
   return t ? { cols: t.term.cols, rows: t.term.rows } : null;
+}
+
+/** For tests: the options a terminal renders with (TERM-1, TERM-2). */
+export function termOptions(tab: string): { theme: ITheme; fontFamily: string; fontSize: number; lineHeight: number } | null {
+  const t = terms.get(tab);
+  if (!t) return null;
+  const o = t.term.options;
+  return { theme: { ...o.theme }, fontFamily: o.fontFamily ?? '', fontSize: o.fontSize ?? 0, lineHeight: o.lineHeight ?? 0 };
 }

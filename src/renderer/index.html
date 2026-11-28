@@ -6,14 +6,16 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' data:; connect-src 'self'"
     />
-    <title>Cockpit</title>
+    <title>Marrow</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="fonts.css" />
     <link rel="stylesheet" href="xterm.css" />
     <link rel="stylesheet" href="hljs-dark.css" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header class="bar">
-      <span class="brand">Cockpit</span>
+      <span class="brand"><img class="brand-mark" src="logo.svg" alt="" />Marrow</span>
       <nav id="tabstrip" class="tabstrip" aria-label="Tabs"></nav>
       <button id="new-claude" class="add" title="New Claude session (Ctrl+T)">+ Session</button>
       <button id="new-shell" class="add" title="New shell tab (Ctrl+Shift+T)">+ Shell</button>

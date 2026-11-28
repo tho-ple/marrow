@@ -2,7 +2,19 @@ import { build } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 
 await rm('dist', { recursive: true, force: true });
-await mkdir('dist/renderer', { recursive: true });
+await mkdir('dist/renderer/fonts', { recursive: true });
+
+// D3: Inter and JetBrains Mono ship with the app (both OFL); the CSP allows only local fonts.
+const fonts = {
+  'inter-latin.woff2': '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2',
+  'inter-latin-ext.woff2': '@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2',
+  'inter-latin-italic.woff2': '@fontsource-variable/inter/files/inter-latin-wght-italic.woff2',
+  'inter-latin-ext-italic.woff2': '@fontsource-variable/inter/files/inter-latin-ext-wght-italic.woff2',
+  'jetbrains-mono-latin.woff2': '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2',
+  'jetbrains-mono-latin-ext.woff2': '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2',
+  'Inter-OFL.txt': '@fontsource-variable/inter/LICENSE',
+  'JetBrainsMono-OFL.txt': '@fontsource-variable/jetbrains-mono/LICENSE',
+};
 
 const node = { bundle: true, sourcemap: true, logLevel: 'warning', platform: 'node', format: 'cjs', target: 'node22' };
 
@@ -32,6 +44,12 @@ await Promise.all([
   cp('cockpit.md', 'dist/cockpit.md'),
   cp('src/renderer/index.html', 'dist/renderer/index.html'),
   cp('src/renderer/styles.css', 'dist/renderer/styles.css'),
+  cp('src/renderer/fonts.css', 'dist/renderer/fonts.css'),
+  // D2: the brand kit's tokens are used as they are; styles.css builds on them.
+  cp('assets/brand/tokens.css', 'dist/renderer/tokens.css'),
+  cp('assets/brand/logo.svg', 'dist/renderer/logo.svg'),
+  cp('assets/brand/icons', 'dist/icons', { recursive: true }),
+  ...Object.entries(fonts).map(([to, from]) => cp(`node_modules/${from}`, `dist/renderer/fonts/${to}`)),
   cp('node_modules/@xterm/xterm/css/xterm.css', 'dist/renderer/xterm.css'),
   cp('node_modules/highlight.js/styles/github-dark.css', 'dist/renderer/hljs-dark.css'),
 ]);

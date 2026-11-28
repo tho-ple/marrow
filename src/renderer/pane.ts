@@ -15,7 +15,42 @@ import { api, h } from './dom';
 import { cardOf, state } from './state';
 import { toast } from './ui';
 
-mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'dark' });
+// COLOR-4: diagrams take the brand palette from the kit's tokens (mermaid needs the values, not var()).
+const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(`--marrow-${name}`).trim();
+mermaid.initialize({
+  startOnLoad: false,
+  securityLevel: 'strict',
+  theme: 'base',
+  themeVariables: {
+    darkMode: true,
+    background: token('bg-panel'),
+    fontFamily: token('font-sans'),
+    primaryColor: token('bg-elevated'),
+    primaryTextColor: token('text-primary'),
+    primaryBorderColor: token('terracotta'),
+    secondaryColor: token('burgundy'),
+    secondaryTextColor: token('text-primary'),
+    secondaryBorderColor: token('border'),
+    tertiaryColor: token('bg-panel'),
+    tertiaryTextColor: token('text-primary'),
+    tertiaryBorderColor: token('border'),
+    lineColor: token('text-muted'),
+    textColor: token('text-primary'),
+    mainBkg: token('bg-elevated'),
+    nodeBorder: token('terracotta'),
+    clusterBkg: token('bg-canvas'),
+    clusterBorder: token('border'),
+    edgeLabelBackground: token('bg-panel'),
+    noteBkgColor: token('bg-elevated'),
+    noteTextColor: token('text-secondary'),
+    noteBorderColor: token('burgundy'),
+    actorBkg: token('bg-elevated'),
+    actorBorder: token('terracotta'),
+    actorTextColor: token('text-primary'),
+    signalColor: token('text-secondary'),
+    signalTextColor: token('text-primary'),
+  },
+});
 
 /** lastDoc value for "the overview was open". */
 const OVERVIEW = '#overview';
@@ -60,7 +95,8 @@ export class Pane {
     this.scroll.append(this.content);
     this.el = h(
       'aside.pane',
-      {},
+      // CHROME-2: clicking anywhere in the pane gives it focus, so its top edge lights up.
+      { tabindex: '-1' },
       h('header.pane-head', {}, this.title, h('nav.pane-tabs', {}, this.overviewBtn, this.diffBtn), this.specLabel, h('span.spacer'), this.specDoneBtn),
       this.scroll,
       this.tray,

@@ -25,7 +25,7 @@ export function renderBoard(): void {
           'div.board-empty',
           {},
           h('p', { text: 'No session running.' }),
-          h('p.muted', { text: 'Every Claude session shows up here by itself, in Cockpit or outside it. A new session in a folder joins that folder’s active work item.' }),
+          h('p.muted', { text: 'Every Claude session shows up here by itself, in Marrow or outside it. A new session in a folder joins that folder’s active work item.' }),
           h('div.empty-actions', {}, h('button.primary', { text: 'New session', onclick: () => folderPicker('claude') })),
         )
       : null;
@@ -82,7 +82,7 @@ function renderCard(card: SessionCard): HTMLElement {
   const el = h(
     'article.card',
     { draggable: 'true', 'data-id': card.id, 'data-session': s.id, 'data-key': card.key ?? '', tabindex: 0 },
-    h('div.card-head', {}, dot(s.status), name, s.external ? h('span.tag', { text: 'external', title: 'Started outside Cockpit' }) : null),
+    h('div.card-head', {}, dot(s.status), name, s.external ? h('span.tag', { text: 'external', title: 'Started outside Marrow' }) : null),
     h('div.card-meta', {}, chip, h('span.repo', { text: base(s.cwd), title: s.cwd })),
     s.status === 'needs-input' && s.message ? h('div.card-msg', { text: s.message }) : null,
   );
@@ -103,7 +103,7 @@ async function openSession(s: SessionView): Promise<void> {
     return;
   }
   // SES-3: a session started outside Cockpit can be resumed here.
-  const ok = await confirmBox('Session outside Cockpit', `“${s.name}” runs outside Cockpit. Resume it in a Cockpit tab?`, 'Resume in Cockpit');
+  const ok = await confirmBox('Session outside Marrow', `“${s.name}” runs outside Marrow. Resume it in a Marrow tab?`, 'Resume in Marrow');
   if (ok) actions.opened(await api.resume(s.id));
 }
 

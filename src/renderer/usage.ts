@@ -101,8 +101,8 @@ function limitRow(label: string, w: LimitWindow | null, lengthMs: number): HTMLE
 
 function sourceNote(v: LimitsView): string {
   if (v.limits) return `As Claude last reported them, ${new Date(v.limits.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}. They update while any Claude session runs. The tick on a bar marks an even pace through the window.`;
-  if (v.statusLine === 'other') return 'You have your own status line in ~/.claude/settings.json, so Cockpit doesn’t get the plan limits. Remove it (or /usage in Claude) to see them.';
-  if (v.statusLine === 'unreadable') return '~/.claude/settings.json isn’t valid JSON, so Cockpit’s status line wasn’t added.';
+  if (v.statusLine === 'other') return 'You have your own status line in ~/.claude/settings.json, so Marrow doesn’t get the plan limits. Remove it (or /usage in Claude) to see them.';
+  if (v.statusLine === 'unreadable') return '~/.claude/settings.json isn’t valid JSON, so Marrow’s status line wasn’t added.';
   return 'No limits reported yet. They show up after Claude’s next reply (logged in with a Claude plan, not an API key).';
 }
 

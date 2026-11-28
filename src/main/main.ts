@@ -26,8 +26,13 @@ import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
 import type { CommitDraft, DiffScope, DiffView, ExistingItem, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
+
+// NAME-1: the name people see. Internals (data folder, cockpit-cli, COCKPIT_* vars) keep theirs (D1).
+const APP_NAME = 'Marrow';
+const brand = { background: brandTheme.background, foreground: brandTheme.foreground };
 
 // ---------- data folder ----------
 
@@ -74,37 +79,20 @@ function showWindow(): void {
   win.focus();
 }
 
-function trayIcon(): Electron.NativeImage {
-  // A small drawn icon (no image files): rounded square with a dot.
-  const size = 32;
-  const buf = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const i = (y * size + x) * 4;
-      const r = 7;
-      const cx = Math.min(Math.max(x, r), size - 1 - r);
-      const cy = Math.min(Math.max(y, r), size - 1 - r);
-      const inside = (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
-      const dot = (x - 22) ** 2 + (y - 10) ** 2 <= 20;
-      const lane = x > 6 && x < 26 && (y === 15 || y === 16 || y === 21 || y === 22) && x < (y > 18 ? 18 : 24);
-      if (!inside) continue;
-      const [R, G, B] = dot ? [229, 83, 75] : lane ? [230, 237, 243] : [11, 98, 196];
-      buf[i] = B;
-      buf[i + 1] = G;
-      buf[i + 2] = R;
-      buf[i + 3] = 255;
-    }
-  }
-  return nativeImage.createFromBitmap(buf, { width: size, height: size });
-}
+// NAME-3: the logo mark, rendered from assets/brand/logo.svg (scripts/brand-icons.mjs); the .ico
+// carries every size, so Windows picks the right one for taskbar, title and tray at any scaling.
+const appIcon = () => nativeImage.createFromPath(path.join(__dirname, 'icons', 'marrow.ico'));
 
 function createWindow(): void {
   win = new BrowserWindow({
     width: 1500,
     height: 950,
-    title: 'Cockpit',
-    icon: trayIcon(),
-    backgroundColor: '#15171a',
+    title: APP_NAME,
+    icon: appIcon(),
+    backgroundColor: brand.background,
+    // CHROME-1 / D4: no native title bar; the top bar is the title bar, Windows' own buttons stay.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: brand.background, symbolColor: brand.foreground, height: 40 },
     show: !process.argv.includes('--hidden'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -150,11 +138,11 @@ function createWindow(): void {
 }
 
 function createTray(): void {
-  tray = new Tray(trayIcon());
-  tray.setToolTip('Cockpit');
+  tray = new Tray(appIcon());
+  tray.setToolTip(APP_NAME);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Open Cockpit', click: showWindow },
+      { label: `Open ${APP_NAME}`, click: showWindow },
       { type: 'separator' },
       {
         label: 'Exit',
@@ -202,7 +190,7 @@ function pushBoard(): void {
     boardTimer = undefined;
     const board = store.view(ownTabs());
     send({ kind: 'board', board });
-    tray?.setToolTip(board.needsMe > 0 ? `Cockpit · ${board.needsMe} need${board.needsMe === 1 ? 's' : ''} me` : 'Cockpit');
+    tray?.setToolTip(board.needsMe > 0 ? `${APP_NAME} · ${board.needsMe} need${board.needsMe === 1 ? 's' : ''} me` : APP_NAME);
     afterBoard();
   }, 40);
 }
@@ -592,7 +580,7 @@ function registerIpc(): void {
     if (r.ok && o.gitignore && (await isGitRepo(o.repo))) {
       const gi = path.join(o.repo, '.gitignore');
       const cur = (await nodeFs.readFile(gi)) ?? '';
-      if (!/^\/?\.work\/?\s*$/m.test(cur)) await appendFile(gi, `${cur && !cur.endsWith('\n') ? '\n' : ''}# Cockpit work item files\n.work/\n`);
+      if (!/^\/?\.work\/?\s*$/m.test(cur)) await appendFile(gi, `${cur && !cur.endsWith('\n') ? '\n' : ''}# Marrow work item files\n.work/\n`);
     }
     return r;
   });
@@ -804,7 +792,7 @@ const ready = app.whenReady().then(async () => {
     } else if (e.kind === 'needs-input') {
       pushBoard();
       if (settings.notify && Notification.isSupported()) {
-        const n = new Notification({ title: 'Cockpit', body: `${e.name} needs input`, silent: false });
+        const n = new Notification({ title: APP_NAME, body: `${e.name} needs input`, silent: false });
         n.on('click', () => {
           showWindow();
           const s = store.liveSessions().find((x) => x.id === e.session);

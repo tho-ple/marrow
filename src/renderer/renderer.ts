@@ -6,7 +6,7 @@ import { archiveDialog, detailDialog, folderPicker, intakeDialog, settingsDialog
 import { $, api, dot, h } from './dom';
 import { Pane } from './pane';
 import { cardOf, itemOfTab, noteFocus, sessionOfTab, state } from './state';
-import { createTerm, disposeTerm, refitAll, showTerm, termExited, termSize, termText, writeTerm } from './terminals';
+import { createTerm, disposeTerm, refitAll, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
 import { confirmBox, toast } from './ui';
 import { initUsage, setLimits } from './usage';
 
@@ -274,4 +274,4 @@ void (async () => {
 })();
 
 // For the e2e tests: a read-only window into the UI state.
-(window as unknown as { __cockpit: unknown }).__cockpit = { state, termText, termSize, pane };
+(window as unknown as { __cockpit: unknown }).__cockpit = { state, termText, termSize, termOptions, pane };

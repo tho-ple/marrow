@@ -1,0 +1,34 @@
+:root {
+  /* Core Brand Colors */
+  --marrow-burgundy: #5c1a24;
+  --marrow-terracotta: #c85a32;
+  --marrow-bone: #f4ede4;
+
+  /* Dark Mode Surfaces (Default) */
+  --marrow-bg-canvas: #141011;
+  --marrow-bg-panel: #1d1718;
+  --marrow-bg-elevated: #282022;
+  --marrow-border: #3a2d30;
+  --marrow-border-active: #5c1a24;
+
+  /* Typography Colors */
+  --marrow-text-primary: #f4ede4;
+  --marrow-text-secondary: #c7bdb5;
+  --marrow-text-muted: #9e9189;
+
+  /* Interactive & Focus */
+  --marrow-accent-primary: #c85a32;
+  --marrow-accent-hover: #d96b43;
+  --marrow-accent-subtle: rgba(92, 26, 36, 0.35);
+
+  /* Semantic */
+  --marrow-success: #6b9e78;
+  --marrow-warning: #d99b43;
+  --marrow-error: #d14949;
+
+  /* Fonts & Radii */
+  --marrow-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --marrow-font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --marrow-radius-sm: 4px;
+  --marrow-radius-md: 6px;
+}
