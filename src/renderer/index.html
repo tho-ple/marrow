@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" style="color-scheme: dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' data:; connect-src 'self'"
+    />
+    <title>Cockpit</title>
+    <link rel="stylesheet" href="xterm.css" />
+    <link rel="stylesheet" href="hljs-dark.css" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">Cockpit</span>
+      <nav id="tabstrip" class="tabstrip" aria-label="Tabs"></nav>
+      <button id="new-claude" class="add" title="New Claude tab (Ctrl+T)">+ Claude</button>
+      <button id="new-shell" class="add" title="New shell tab (Ctrl+Shift+T)">+ Shell</button>
+      <span class="spacer"></span>
+      <button id="usage-pill" class="usage-pill" title="Claude usage">Usage</button>
+      <button id="new-item" title="New or existing work item (Ctrl+Shift+N)">+ Work item</button>
+      <button id="open-archive" title="Archived work items and closed ad-hoc sessions">Archive</button>
+      <button id="open-settings" title="Settings">⚙</button>
+    </header>
+    <main class="views">
+      <section id="board-view" class="board"></section>
+      <section id="work-view" class="work hidden">
+        <div id="terms" class="terms"></div>
+        <div id="splitter" class="splitter" title="Drag to resize"></div>
+      </section>
+    </main>
+    <div id="modal-root"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

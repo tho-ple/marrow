@@ -1,0 +1,87 @@
+import { $, h } from './dom';
+
+/** Modal dialog in the page (never a browser dialog). Returns a close function. */
+export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; onClose?: () => void } = {}): () => void {
+  const root = $('modal-root');
+  const close = () => {
+    wrap.remove();
+    document.removeEventListener('keydown', onKey, true);
+    opts.onClose?.();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      close();
+    }
+  };
+  const wrap = h(
+    'div.modal-back',
+    { onmousedown: (e: MouseEvent) => e.target === wrap && close() },
+    h('div.modal', { class: opts.wide ? 'wide' : '', role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', { text: title }), h('button.x', { title: 'Close (Esc)', onclick: close }, '×')), body),
+  );
+  root.append(wrap);
+  document.addEventListener('keydown', onKey, true);
+  queueMicrotask(() => body.querySelector<HTMLElement>('[autofocus], input, textarea, select, button.primary')?.focus());
+  return close;
+}
+
+export function confirmBox(title: string, text: string, ok: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let answered = false;
+    const done = (v: boolean) => {
+      answered = true;
+      close();
+      resolve(v);
+    };
+    const body = h(
+      'div.confirm',
+      {},
+      h('p', { text }),
+      h('div.actions', {}, h('button', { onclick: () => done(false) }, 'Cancel'), h('button.primary.danger', { onclick: () => done(true), autofocus: true }, ok)),
+    );
+    const close = modal(title, body, { onClose: () => !answered && resolve(false) });
+  });
+}
+
+export function promptBox(title: string, label: string, value = '', ok = 'Save'): Promise<string | null> {
+  return new Promise((resolve) => {
+    let answered = false;
+    const input = h('input', { type: 'text', value, autofocus: true });
+    const done = (v: string | null) => {
+      answered = true;
+      close();
+      resolve(v);
+    };
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && done(input.value));
+    const body = h('div.form', {}, h('label', {}, label, input), h('div.actions', {}, h('button', { onclick: () => done(null) }, 'Cancel'), h('button.primary', { onclick: () => done(input.value) }, ok)));
+    const close = modal(title, body, { onClose: () => !answered && resolve(null) });
+    queueMicrotask(() => input.select());
+  });
+}
+
+/** Toast with optional actions; returns a function that removes it. */
+export function toast(content: string | HTMLElement, actions: Array<{ label: string; primary?: boolean; run: () => void | Promise<void> }> = [], ms = 9000): () => void {
+  const box = h('div.toast', {}, typeof content === 'string' ? h('span', { text: content }) : content);
+  const remove = () => box.remove();
+  if (actions.length) {
+    box.append(
+      h(
+        'div.toast-actions',
+        {},
+        actions.map((a) =>
+          h(`button${a.primary ? '.primary' : ''}` as 'button', {
+            text: a.label,
+            onclick: async () => {
+              remove();
+              await a.run();
+            },
+          }),
+        ),
+      ),
+    );
+  }
+  box.append(h('button.x', { title: 'Dismiss', onclick: remove }, '×'));
+  $('toasts').append(box);
+  if (ms > 0) setTimeout(remove, ms);
+  return remove;
+}

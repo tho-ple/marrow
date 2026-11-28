@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# D1: workflow files stay out of git by default
+.work/
+test-results/
+playwright-report/

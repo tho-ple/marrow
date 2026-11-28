@@ -1,0 +1,191 @@
+import type { Lane } from '../core/board';
+import type { DiffFile } from '../core/diff';
+import type { Detail } from '../core/items';
+import type { Heading } from '../core/render';
+import type { ArchiveView, BoardView } from '../core/store';
+import type { TaskFront } from '../core/task';
+import type { WhyAnswer } from '../core/why';
+import type { Mention } from '../core/coderefs';
+import type { Overview } from '../core/overview';
+import type { NextStep } from '../core/workflow';
+import type { RateLimits } from '../core/limits';
+import type { UsageSummary } from '../core/usage';
+
+export interface TabInfo {
+  tab: string;
+  kind: 'claude' | 'shell';
+  title: string;
+  cwd: string;
+  item: string | null;
+}
+
+export interface OpenClaude {
+  cwd: string;
+  /** Extra args, e.g. ["--resume", id]. */
+  args?: string[];
+  /** First prompt; long or multi-line prompts are pasted once Claude is ready. */
+  prompt?: string;
+  item?: string | null;
+  phase?: string | null;
+  title?: string;
+}
+
+export interface PaneDoc {
+  rel: string;
+  name: string;
+  changed: boolean;
+}
+
+export interface OpenedDoc {
+  rel: string;
+  html: string;
+  title: string | null;
+  headings: Heading[];
+  meta: Array<[string, string]>;
+  /** Source line ranges of blocks that changed since I last read the doc. */
+  changedLines: number[];
+  /** True when I had read an older version (so highlights mean something). */
+  hadRead: boolean;
+}
+
+export interface ProjectFolder {
+  name: string;
+  path: string;
+}
+
+export interface ExistingItem {
+  repo: string;
+  key: string;
+  title: string;
+}
+
+export interface Settings {
+  projectsRoot: string;
+  notify: boolean;
+  /** Editor for code links; empty = Rider, found by itself. */
+  editor: string;
+}
+
+export interface IntakePreview {
+  key: string;
+  title: string;
+  fromJira: boolean;
+}
+
+export interface OverviewView extends Overview {
+  repo: string;
+  next: NextStep | null;
+  /** "## Next" and "## Open questions" of handoff.md, as HTML (sanitized by the renderer). */
+  handoff: { rel: string; next: string | null; open: string | null } | null;
+  /** The work item's own docs (relative to the repo). */
+  docs: string[];
+}
+
+/** A code reference in a doc, as the renderer found it. */
+export interface RefQuery {
+  path: string;
+  symbol: string | null;
+  line: number | null;
+}
+
+export interface ResolvedRef {
+  rel: string;
+  line: number | null;
+}
+
+export interface DiffView {
+  files: DiffFile[];
+  note: string | null;
+  base: string;
+  /** Changed file → where the work item's docs talk about it. */
+  mentions: Record<string, Mention[]>;
+}
+
+export interface DetailView extends Detail {
+  front: TaskFront;
+  repo: string;
+}
+
+/** Plan limits as last reported, and whether Cockpit's status line (their source) is set. */
+export interface LimitsView {
+  limits: RateLimits | null;
+  /** 'other': the user has their own status line, so limits stay unknown. 'off': not set up (tests). */
+  statusLine: 'installed' | 'already' | 'other' | 'unreadable' | 'off';
+}
+
+export interface UsageView extends LimitsView {
+  summary: UsageSummary;
+}
+
+export type MainEvent =
+  | { kind: 'board'; board: BoardView }
+  | { kind: 'pty-data'; tab: string; data: string }
+  | { kind: 'pty-exit'; tab: string; code: number }
+  | { kind: 'tab-opened'; info: TabInfo; focus: boolean }
+  | { kind: 'focus-tab'; tab: string }
+  | { kind: 'doc'; item: string; rel: string }
+  | { kind: 'diff-changed'; item: string }
+  | { kind: 'step-ended'; item: string; session: string; phase: string | null; name: string }
+  | { kind: 'toast'; text: string }
+  | { kind: 'limits'; view: LimitsView };
+
+/** What the preload script exposes as `window.cockpit`. */
+export interface CockpitApi {
+  on(cb: (e: MainEvent) => void): void;
+  board(): Promise<BoardView>;
+  settings(): Promise<Settings>;
+  setSettings(s: Partial<Settings>): Promise<Settings>;
+  projects(filter?: string): Promise<ProjectFolder[]>;
+  limits(): Promise<LimitsView>;
+  usage(): Promise<UsageView>;
+
+  // terminals
+  openClaude(o: OpenClaude): Promise<TabInfo>;
+  openShell(cwd: string): Promise<TabInfo>;
+  write(tab: string, data: string): void;
+  resize(tab: string, cols: number, rows: number): void;
+  isRunning(tab: string): Promise<boolean>;
+  closeTab(tab: string): Promise<void>;
+  sendPrompt(tab: string, text: string): Promise<void>;
+  resume(session: string): Promise<TabInfo | null>;
+  tabs(): Promise<TabInfo[]>;
+
+  // work items
+  startStep(item: string, prompt?: string): Promise<TabInfo | null>;
+  runTool(item: string): Promise<TabInfo | null>;
+  phaseDone(item: string, note?: string): Promise<boolean>;
+  moveTo(item: string, phase: string, note?: string): Promise<boolean>;
+  switchTrack(item: string, track: string, note?: string): Promise<boolean>;
+  moveCard(card: string, lane: Lane): Promise<void>;
+  attach(session: string, item: string): Promise<void>;
+  detach(session: string): Promise<void>;
+  rename(session: string, name: string): Promise<void>;
+  archive(item: string): Promise<boolean>;
+  restore(item: string): Promise<void>;
+  archiveView(): Promise<ArchiveView>;
+  detail(item: string): Promise<DetailView | null>;
+  continueItem(item: string): Promise<TabInfo | null>;
+  previewIntake(repo: string, text: string, title: string): Promise<IntakePreview | null>;
+  suggestTrack(text: string): Promise<string | null>;
+  intake(o: { text: string; title: string; repo: string; track: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
+  scanExisting(): Promise<ExistingItem[]>;
+  addExisting(e: ExistingItem): Promise<void>;
+  openWorkflow(): Promise<void>;
+  logNote(item: string, text: string): Promise<void>;
+  clipboardRead(): Promise<string>;
+  clipboardWrite(text: string): Promise<void>;
+
+  // docs pane
+  paneDocs(item: string): Promise<PaneDoc[]>;
+  readDoc(item: string, rel: string): Promise<OpenedDoc | null>;
+  markRead(item: string, rel: string): Promise<void>;
+  why(item: string, rel: string, line: string, section: string | null): Promise<WhyAnswer | null>;
+  diff(item: string): Promise<DiffView>;
+  overview(item: string): Promise<OverviewView | null>;
+  resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
+  openInEditor(item: string, rel: string, line: number | null): Promise<void>;
+  editorName(): Promise<string | null>;
+  watchDiff(item: string | null): void;
+  openExternal(url: string): Promise<void>;
+  showFile(item: string, rel: string): Promise<void>;
+}

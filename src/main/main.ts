@@ -1,0 +1,754 @@
+import { execFile } from 'node:child_process';
+import { copyFile, readdir, readFile, appendFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
+import { groupDocs } from '../core/docs';
+import { changedLines, isChangedSinceRead, type ReadState } from '../core/docsPane';
+import { currentBranch, defaultBase, isGitRepo, repoDiff, repoFiles } from '../core/git';
+import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
+import { buildOverview, section } from '../core/overview';
+import { installHook } from '../core/hookFile';
+import { HOOK_MARK, hookCommand, statusLineCommand } from '../core/hookInstall';
+import { installStatusLine } from '../core/hookFile';
+import type { RateLimits } from '../core/limits';
+import { summarize } from '../core/usage';
+import { UsageScanner } from '../core/usageScan';
+import { planIntake } from '../core/intake';
+import { nodeFs } from '../core/nodeFs';
+import { renderDoc } from '../core/render';
+import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
+import { Store } from '../core/store';
+import { parseTask } from '../core/task';
+import { watchTree } from '../core/watch';
+import { parseTrace, why } from '../core/why';
+import type { DiffView, ExistingItem, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import { editorCommand, openInEditor } from './editor';
+import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
+
+// ---------- data folder ----------
+
+const dataDir = process.env.COCKPIT_DATA ?? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'cockpit');
+app.setPath('userData', path.join(dataDir, 'electron'));
+const testMode = !!process.env.COCKPIT_DATA;
+
+// ---------- no data leaves my PC ----------
+
+// Chromium's own background traffic stays off; anything that slips through is cancelled below.
+for (const s of ['disable-background-networking', 'disable-component-update', 'disable-domain-reliability', 'no-pings', 'disable-sync']) {
+  app.commandLine.appendSwitch(s);
+}
+// Test runs route all Chromium traffic to a local recorder, so a slip would be seen (T35).
+if (process.env.COCKPIT_TEST_PROXY) app.commandLine.appendSwitch('proxy-server', process.env.COCKPIT_TEST_PROXY);
+app.commandLine.appendSwitch('disable-features', 'SpellcheckService,AutofillServerCommunication,OptimizationHints,MediaRouter,Translate');
+
+const blockedLog = path.join(dataDir, 'blocked-requests.log');
+function guardNetwork(): void {
+  const ses = session.defaultSession;
+  ses.setSpellCheckerEnabled(false);
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    if (/^(file|devtools|data|blob|chrome-error):/i.test(details.url)) return cb({});
+    void appendFile(blockedLog, `${new Date().toISOString()} ${details.method} ${details.url}\n`).catch(() => {});
+    cb({ cancel: true });
+  });
+}
+
+// ---------- single instance, window, tray ----------
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+
+function showWindow(): void {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function trayIcon(): Electron.NativeImage {
+  // A small drawn icon (no image files): rounded square with a dot.
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const r = 7;
+      const cx = Math.min(Math.max(x, r), size - 1 - r);
+      const cy = Math.min(Math.max(y, r), size - 1 - r);
+      const inside = (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+      const dot = (x - 22) ** 2 + (y - 10) ** 2 <= 20;
+      const lane = x > 6 && x < 26 && (y === 15 || y === 16 || y === 21 || y === 22) && x < (y > 18 ? 18 : 24);
+      if (!inside) continue;
+      const [R, G, B] = dot ? [229, 83, 75] : lane ? [230, 237, 243] : [11, 98, 196];
+      buf[i] = B;
+      buf[i + 1] = G;
+      buf[i + 2] = R;
+      buf[i + 3] = 255;
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1500,
+    height: 950,
+    title: 'Cockpit',
+    icon: trayIcon(),
+    backgroundColor: '#15171a',
+    show: !process.argv.includes('--hidden'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  const wc = win.webContents;
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F12') {
+      wc.toggleDevTools();
+      e.preventDefault();
+    }
+  });
+  // X hides to the tray; Exit in the tray menu quits (ATT-3).
+  win.on('close', (e) => {
+    if (!quitting) {
+      e.preventDefault();
+      win?.hide();
+    }
+  });
+  win.on('closed', () => (win = null));
+  void win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  // For checking the UI without a human: COCKPIT_SCREENSHOT=<png> [COCKPIT_SCREENSHOT_DELAY=ms]
+  const shot = process.env.COCKPIT_SCREENSHOT;
+  if (shot) {
+    wc.once('did-finish-load', () => {
+      setTimeout(async () => {
+        const image = await wc.capturePage();
+        await writeFile(shot, image.toPNG());
+        if (!process.env.COCKPIT_SCREENSHOT_KEEP) {
+          quitting = true;
+          app.quit();
+        }
+      }, Number(process.env.COCKPIT_SCREENSHOT_DELAY ?? 3500));
+    });
+  }
+}
+
+function createTray(): void {
+  tray = new Tray(trayIcon());
+  tray.setToolTip('Cockpit');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Cockpit', click: showWindow },
+      { type: 'separator' },
+      {
+        label: 'Exit',
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+  tray.on('click', showWindow);
+}
+
+function send(e: MainEvent): void {
+  if (win && !win.isDestroyed()) win.webContents.send('event', e);
+}
+
+// ---------- settings ----------
+
+const settingsFile = path.join(dataDir, 'settings.json');
+let settings: Settings = { projectsRoot: existsSync('C:\\Projekte') ? 'C:\\Projekte' : os.homedir(), notify: false, editor: '' };
+
+async function loadSettings(): Promise<void> {
+  try {
+    settings = { ...settings, ...JSON.parse(await readFile(settingsFile, 'utf8')) };
+  } catch {
+    /* defaults */
+  }
+}
+const saveSettings = () => nodeFs.writeFile(settingsFile, JSON.stringify(settings, null, 2));
+
+// ---------- store + terminals ----------
+
+const store = new Store(nodeFs, dataDir);
+// Test runs may look at what the store reads and watches (T34).
+if (testMode) (globalThis as { __cockpitStore?: Store }).__cockpitStore = store;
+const ptys = new Map<string, Pty>();
+
+const ownTabs = () => new Set([...ptys.values()].filter((p) => p.alive && p.kind === 'claude').map((p) => p.tab));
+
+let boardTimer: NodeJS.Timeout | undefined;
+function pushBoard(): void {
+  if (boardTimer) return;
+  boardTimer = setTimeout(() => {
+    boardTimer = undefined;
+    const board = store.view(ownTabs());
+    send({ kind: 'board', board });
+    tray?.setToolTip(board.needsMe > 0 ? `Cockpit · ${board.needsMe} need${board.needsMe === 1 ? 's' : ''} me` : 'Cockpit');
+    afterBoard();
+  }, 40);
+}
+
+/** A pending prompt is sent once its tab's session is ready. */
+function afterBoard(): void {
+  for (const p of ptys.values()) {
+    if (!p.alive) continue;
+    const s = store.liveSessions().find((x) => x.tab === p.tab);
+    if (p.pending && s && s.status === 'ready') {
+      const text = p.pending;
+      p.pending = null;
+      setTimeout(() => pasteAndSubmit(p, text), 300);
+    }
+  }
+}
+
+function tabInfo(p: Pty): TabInfo {
+  return { tab: p.tab, kind: p.kind, title: p.title, cwd: p.cwd, item: p.item };
+}
+
+function onPtyExit(p: Pty, code: number): void {
+  send({ kind: 'pty-exit', tab: p.tab, code });
+  // If the hook didn't report SessionEnd (killed), the process being gone closes the step.
+  setTimeout(() => {
+    for (const s of store.liveSessions()) if (s.tab === p.tab) void store.markEnded(s.id);
+    ptys.delete(p.tab);
+    pushBoard();
+  }, 1500);
+}
+
+function openClaude(o: OpenClaude, focus = true): TabInfo {
+  const { file, pre } = claudeCommand();
+  const args = [...pre, ...(o.args ?? [])];
+  const prompt = o.prompt?.trim();
+  const inline = prompt && !/\n/.test(prompt) && prompt.length < 400;
+  if (inline) args.push(prompt);
+  const env: Record<string, string> = { COCKPIT_TAB: newTabId() };
+  const item = o.item ? store.item(o.item) : undefined;
+  if (item) {
+    env.COCKPIT_TICKET = item.ref.key;
+    env.COCKPIT_PHASE = o.phase ?? item.front.phase;
+  }
+  const title = o.title ?? (prompt ? prompt.split('\n')[0].slice(0, 40) : path.basename(o.cwd) || 'claude');
+  let p: Pty;
+  try {
+    p = spawnPty({
+      kind: 'claude',
+      file,
+      args,
+      cwd: o.cwd,
+      env,
+      item: o.item ?? null,
+      title,
+      onData: (d) => send({ kind: 'pty-data', tab: p.tab, data: d }),
+      onExit: (code) => onPtyExit(p, code),
+    });
+  } catch (e) {
+    send({ kind: 'toast', text: `Could not start claude: ${(e as Error).message}` });
+    throw e;
+  }
+  if (prompt && !inline) {
+    p.pending = prompt;
+    // Fallback if no hook reports Ready (hook not installed yet).
+    setTimeout(() => {
+      if (p.pending && p.alive) {
+        const t = p.pending;
+        p.pending = null;
+        pasteAndSubmit(p, t);
+      }
+    }, 10_000);
+  }
+  ptys.set(p.tab, p);
+  const info = tabInfo(p);
+  send({ kind: 'tab-opened', info, focus });
+  pushBoard();
+  return info;
+}
+
+function openShell(cwd: string, command?: string, item: string | null = null): TabInfo {
+  const file = shellCommand();
+  const args = ['-NoLogo', ...(command ? ['-NoExit', '-Command', command] : [])];
+  let p: Pty;
+  p = spawnPty({
+    kind: 'shell',
+    file,
+    args,
+    cwd,
+    env: {},
+    item,
+    title: command ? command.slice(0, 30) : `${path.basename(file, '.exe')} · ${path.basename(cwd) || cwd}`,
+    onData: (d) => send({ kind: 'pty-data', tab: p.tab, data: d }),
+    onExit: (code) => onPtyExit(p, code),
+  });
+  ptys.set(p.tab, p);
+  const info = tabInfo(p);
+  send({ kind: 'tab-opened', info, focus: true });
+  return info;
+}
+
+// ---------- liveness of sessions outside Cockpit (SES-4) ----------
+
+const knownPids = new Map<string, number>();
+function claudeProcesses(): Promise<ProcInfo[] | null> {
+  return new Promise((resolve) => {
+    const ps = "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))\" }";
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 20_000 }, (err, out) => {
+      if (err) return resolve(null);
+      resolve(
+        String(out)
+          .split(/\r?\n/)
+          .map((l) => l.trim().split(' '))
+          .filter((p) => p.length === 2 && Number(p[0]) > 0)
+          .map(([pid, t]) => ({ pid: Number(pid), createdAt: Date.parse(t) })),
+      );
+    });
+  });
+}
+
+async function checkLiveness(): Promise<void> {
+  const own = ownTabs();
+  const external = store.liveSessions().filter((s) => !(s.tab && own.has(s.tab)));
+  if (external.length === 0) return;
+  // Sessions whose tab belonged to this Cockpit run but whose pty is gone are closed.
+  const procs = await claudeProcesses();
+  if (!procs) return;
+  const result = assignProcesses(external, procs, knownPids);
+  for (const [id, pid] of result) {
+    if (pid === null) {
+      knownPids.delete(id);
+      await store.markEnded(id);
+    } else knownPids.set(id, pid);
+  }
+}
+
+// ---------- docs pane ----------
+
+const readStateFile = path.join(dataDir, 'read-state.json');
+let readState: ReadState = {};
+const readStateKey = (abs: string) => abs.toLowerCase();
+
+function itemRepoPath(item: string, rel: unknown): string | null {
+  const st = store.item(item);
+  if (!st || typeof rel !== 'string') return null;
+  const abs = path.resolve(st.ref.repo, rel);
+  const back = path.relative(st.ref.repo, abs);
+  if (!back || back.startsWith('..') || path.isAbsolute(back)) return null;
+  return abs;
+}
+
+async function paneDocs(item: string): Promise<PaneDoc[]> {
+  const st = store.item(item);
+  if (!st) return [];
+  const dir = path.join(st.ref.repo, '.work', st.ref.key);
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /\.md$/i.test(n));
+  const groups = groupDocs(names.map((n) => `.work/${st.ref.key}/${n}`));
+  const out: PaneDoc[] = [];
+  for (const f of groups[0]?.files ?? []) {
+    const content = (await nodeFs.readFile(path.join(st.ref.repo, f.rel))) ?? '';
+    out.push({ rel: f.rel, name: f.name, changed: isChangedSinceRead(readState, readStateKey(path.join(st.ref.repo, f.rel)), content) });
+  }
+  return out;
+}
+
+let diffStop: (() => void) | null = null;
+
+/** Repo files for resolving code refs; listed at most every 20 s per repo. */
+const fileCache = new Map<string, { at: number; files: Promise<string[]> }>();
+function filesOf(repo: string): Promise<string[]> {
+  const hit = fileCache.get(repo.toLowerCase());
+  if (hit && Date.now() - hit.at < 20_000) return hit.files;
+  const files = repoFiles(repo);
+  fileCache.set(repo.toLowerCase(), { at: Date.now(), files });
+  return files;
+}
+
+/** The work item's own docs, relative to the repo. */
+async function itemDocs(item: string): Promise<Array<{ rel: string; md: string }>> {
+  const st = store.item(item);
+  if (!st) return [];
+  const dir = path.join(st.ref.repo, '.work', st.ref.key);
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /\.md$/i.test(n));
+  return Promise.all(names.map(async (n) => ({ rel: `.work/${st.ref.key}/${n}`, md: (await nodeFs.readFile(path.join(dir, n))) ?? '' })));
+}
+
+async function overview(item: string): Promise<OverviewView | null> {
+  const st = store.item(item);
+  if (!st) return null;
+  const docs = await itemDocs(item);
+  const names = docs.map((d) => d.rel.split('/').pop()!);
+  const wf = store.workflowFor(st.ref.repo);
+  const phases = wf.tracks.find((t) => t.id === st.front.track)?.phases.map((p) => p.id) ?? [];
+  const o = buildOverview(st.md, phases, names);
+  for (const p of o.phases) if (p.doc) p.doc = `.work/${st.ref.key}/${p.doc}`;
+  const handoffDoc = docs.find((d) => /\/handoff\.md$/i.test(d.rel));
+  const html = (md: string | null) => (md ? renderDoc(md).html : null);
+  const card = store.view(ownTabs()).cards.find((c) => c.id === item);
+  return {
+    ...o,
+    front: { ...o.front, ...st.front },
+    repo: st.ref.repo,
+    next: card?.next ?? null,
+    handoff: handoffDoc ? { rel: handoffDoc.rel, next: html(section(handoffDoc.md, /^next\b/i)), open: html(section(handoffDoc.md, /^open questions?\b/i)) } : null,
+    docs: docs.map((d) => d.rel),
+  };
+}
+
+// ---------- usage: plan limits + where tokens went ----------
+
+// Limits come from Cockpit's status line (the hook with --statusline), which Claude runs locally.
+const limitsFile = path.join(dataDir, 'rate-limits.json');
+let limitsView: LimitsView = { limits: null, statusLine: 'off' };
+async function loadLimits(): Promise<void> {
+  let limits: RateLimits | null = null;
+  try {
+    limits = JSON.parse((await nodeFs.readFile(limitsFile)) ?? 'null');
+  } catch {
+    /* half written or missing: keep the last */
+    return;
+  }
+  if (JSON.stringify(limits) === JSON.stringify(limitsView.limits)) return;
+  limitsView = { ...limitsView, limits };
+  send({ kind: 'limits', view: limitsView });
+}
+
+// Test runs read no real transcripts unless they bring their own.
+const claudeProjects =
+  process.env.COCKPIT_CLAUDE_PROJECTS ??
+  (testMode ? path.join(dataDir, 'claude-projects') : path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects'));
+const usageScanner = new UsageScanner(claudeProjects);
+
+// ---------- hook install ----------
+
+async function setupHook(): Promise<void> {
+  if (process.env.COCKPIT_NO_HOOK_INSTALL) return;
+  // A test run (own data folder) only installs into a settings file it was given.
+  if (testMode && !process.env.COCKPIT_CLAUDE_SETTINGS) return;
+  const src = path.join(__dirname, `${HOOK_MARK}.js`);
+  const dst = path.join(dataDir, `${HOOK_MARK}.js`);
+  try {
+    await copyFile(src, dst);
+  } catch {
+    return;
+  }
+  const node = which('node');
+  if (!node) {
+    send({ kind: 'toast', text: 'Node.js not found on PATH: session status needs it for the hook.' });
+    return;
+  }
+  const settingsPath = process.env.COCKPIT_CLAUDE_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json');
+  const r = await installHook(settingsPath, hookCommand(node, dst));
+  if (r === 'unreadable') send({ kind: 'toast', text: `${settingsPath} isn't valid JSON, so the hook wasn't added.` });
+  limitsView = { ...limitsView, statusLine: await installStatusLine(settingsPath, statusLineCommand(node, dst)) };
+  send({ kind: 'limits', view: limitsView });
+}
+
+// ---------- IPC ----------
+
+function handle(name: string, fn: (...args: any[]) => unknown): void {
+  ipcMain.handle(name, async (_e, ...args) => {
+    await ready;
+    return fn(...args);
+  });
+}
+
+function registerIpc(): void {
+  handle('board', () => store.view(ownTabs()));
+  handle('settings', () => settings);
+  handle('limits', () => limitsView);
+  handle('usage', async () => ({ ...limitsView, summary: summarize(await usageScanner.scan(), Date.now()) }));
+  handle('setSettings', async (s: Partial<Settings>) => {
+    settings = { ...settings, ...s };
+    await saveSettings();
+    return settings;
+  });
+  handle('projects', async (filter?: string) => {
+    const root = settings.projectsRoot;
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const f = (filter ?? '').toLowerCase();
+    return entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name.toLowerCase().includes(f))
+      .map((e) => ({ name: e.name, path: path.join(root, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  handle('openClaude', (o: OpenClaude) => openClaude(o));
+  handle('openShell', (cwd: string) => openShell(cwd));
+  ipcMain.on('write', (_e, tab: string, data: string) => {
+    const p = ptys.get(tab);
+    if (p?.alive) p.proc.write(data);
+  });
+  ipcMain.on('resize', (_e, tab: string, cols: number, rows: number) => {
+    const p = ptys.get(tab);
+    if (p?.alive && cols > 0 && rows > 0) p.proc.resize(Math.floor(cols), Math.floor(rows));
+  });
+  handle('isRunning', (tab: string) => ptys.get(tab)?.alive ?? false);
+  handle('closeTab', (tab: string) => {
+    const p = ptys.get(tab);
+    if (p?.alive) p.proc.kill();
+    else if (p) ptys.delete(tab);
+  });
+  handle('sendPrompt', (tab: string, text: string) => {
+    const p = ptys.get(tab);
+    if (p?.alive) pasteAndSubmit(p, text);
+  });
+  handle('tabs', () => [...ptys.values()].filter((p) => p.alive).map(tabInfo));
+  handle('resume', async (id: string) => {
+    const s = await store.findSession(id);
+    if (!s) return null;
+    const { args, cwd } = resumeCommand(s);
+    const item = store.itemOfSession(s);
+    return openClaude({ cwd, args, item, phase: s.phase, title: `↻ ${s.firstPrompt ?? id.slice(0, 8)}` });
+  });
+
+  handle('startStep', (item: string, prompt?: string) => {
+    const st = store.item(item);
+    if (!st) return null;
+    const v = store.view(ownTabs()).cards.find((c) => c.id === item);
+    const cmd = prompt ?? (v?.next?.kind === 'skill' ? v.next.command : undefined);
+    return openClaude({ cwd: st.ref.repo, prompt: cmd, item, phase: st.front.phase });
+  });
+  handle('runTool', async (item: string) => {
+    const st = store.item(item);
+    const v = store.view(ownTabs()).cards.find((c) => c.id === item);
+    if (!st || v?.next?.kind !== 'tool') return null;
+    const tool = v.next.command;
+    await store.log(item, `${st.front.phase} · tool run: ${tool}`);
+    if (tool.startsWith('/')) return openClaude({ cwd: st.ref.repo, prompt: `${tool} ${st.ref.key}`, item, phase: st.front.phase });
+    return openShell(st.ref.repo, tool, item);
+  });
+  handle('phaseDone', (item: string, note?: string) => store.phaseDone(item, note));
+  handle('moveTo', (item: string, phase: string, note?: string) => store.moveTo(item, phase, note));
+  handle('switchTrack', (item: string, track: string, note?: string) => store.switchTrack(item, track, note));
+  handle('moveCard', (card: string, lane) => store.moveCard(card, lane));
+  handle('attach', (s: string, item: string) => store.attach(s, item));
+  handle('detach', (s: string) => store.detach(s));
+  handle('rename', (s: string, name: string) => store.rename(s, name));
+  handle('archive', (item: string) => store.archive(item));
+  handle('restore', (item: string) => store.restore(item));
+  handle('archiveView', () => store.archiveView());
+  handle('detail', (item: string) => store.detail(item));
+  handle('continueItem', (item: string) => {
+    const st = store.item(item);
+    if (!st) return null;
+    return openClaude({ cwd: st.ref.repo, prompt: `/continue ${st.ref.key}`, item, phase: st.front.phase });
+  });
+  handle('previewIntake', async (repo: string, text: string, title: string) => {
+    if (!repo) return null;
+    const p = planIntake(text ?? '', title ?? '', path.basename(repo), await store.keysIn(repo));
+    return { key: p.key, title: p.title, fromJira: p.fromJira };
+  });
+  handle('suggestTrack', (text: string) => {
+    const tracks = store.workflow.tracks.map((t) => t.id);
+    const { file, pre } = claudeCommand();
+    const prompt = `Which track fits this ticket best: ${tracks.join(', ')}? Answer with the track name only.\n\n${text.slice(0, 6000)}`;
+    return new Promise<string | null>((resolve) => {
+      execFile(file, [...pre, '-p', prompt], { windowsHide: true, timeout: 90_000, cwd: os.homedir() }, (err, out) => {
+        if (err) return resolve(null);
+        const word = String(out).toLowerCase();
+        resolve(tracks.find((t) => new RegExp(`\\b${t}\\b`).test(word)) ?? null);
+      });
+    });
+  });
+  handle('intake', async (o: { text: string; title: string; repo: string; track: string; gitignore: boolean }) => {
+    const branch = (await currentBranch(o.repo)) ?? 'main';
+    const base = await defaultBase(o.repo);
+    const r = await store.intake({ ...o, branch, base });
+    if (r.ok && o.gitignore && (await isGitRepo(o.repo))) {
+      const gi = path.join(o.repo, '.gitignore');
+      const cur = (await nodeFs.readFile(gi)) ?? '';
+      if (!/^\/?\.work\/?\s*$/m.test(cur)) await appendFile(gi, `${cur && !cur.endsWith('\n') ? '\n' : ''}# Cockpit work item files\n.work/\n`);
+    }
+    return r;
+  });
+  handle('scanExisting', async () => {
+    const found: ExistingItem[] = [];
+    const root = settings.projectsRoot;
+    const dirs = [root, ...(await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(root, e.name))];
+    for (const repo of dirs) {
+      for (const key of await readdir(path.join(repo, '.work')).catch(() => [] as string[])) {
+        const md = await nodeFs.readFile(path.join(repo, '.work', key, 'task.md'));
+        if (md === null || store.isRegistered(repo, key)) continue;
+        const f = parseTask(md).front;
+        found.push({ repo, key, title: f.title || key });
+      }
+    }
+    return found;
+  });
+  handle('addExisting', (e: ExistingItem) => store.addExisting(e.repo, e.key, e.title));
+  handle('openWorkflow', () => shell.openPath(path.join(dataDir, 'workflow.yaml')));
+  handle('logNote', async (item: string, text: string) => {
+    const st = store.item(item);
+    if (st && text.trim()) await store.log(item, `${st.front.phase} · note`, text);
+  });
+  handle('clipboardRead', () => clipboard.readText());
+  handle('clipboardWrite', (text: string) => clipboard.writeText(String(text)));
+
+  handle('paneDocs', (item: string) => paneDocs(item));
+  handle('readDoc', async (item: string, rel: string): Promise<OpenedDoc | null> => {
+    const abs = itemRepoPath(item, rel);
+    if (!abs || !/\.md$/i.test(abs)) return null;
+    const src = await nodeFs.readFile(abs);
+    if (src === null) return null;
+    const before = readState[readStateKey(abs)];
+    const lines = before !== undefined && before !== src ? [...changedLines(before, src)] : [];
+    return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined };
+  });
+  handle('markRead', async (item: string, rel: string) => {
+    const abs = itemRepoPath(item, rel);
+    if (!abs) return;
+    const src = await nodeFs.readFile(abs);
+    if (src === null) return;
+    readState[readStateKey(abs)] = src;
+    await nodeFs.writeFile(readStateFile, JSON.stringify(readState));
+  });
+  handle('why', async (item: string, rel: string, line: string, section: string | null) => {
+    const st = store.item(item);
+    if (!st) return null;
+    const dir = path.join(st.ref.repo, '.work', st.ref.key);
+    const [spec, plan, ticket] = await Promise.all(['spec.md', 'testplan.md', 'ticket.md'].map(async (f) => (await nodeFs.readFile(path.join(dir, f))) ?? ''));
+    const doc = /testplan\.md$/i.test(rel) ? 'testplan' : 'spec';
+    return why(parseTrace(spec, plan, ticket), doc, line, section);
+  });
+  handle('diff', async (item: string): Promise<DiffView> => {
+    const st = store.item(item);
+    if (!st) return { files: [], note: 'Unknown work item.', base: '', mentions: {} };
+    const base = st.front.base || 'main';
+    const d = await repoDiff(st.ref.repo, base);
+    // The work item's own docs are what the diff is read against, not part of it.
+    const files = d.files.filter((f) => !/^\.work\//.test(f.path));
+    const [docs, all] = await Promise.all([itemDocs(item), filesOf(st.ref.repo)]);
+    const every = [...new Set([...all, ...files.map((f) => f.path)])];
+    const changed = files.map((f) => f.path);
+    const found = diffMentions(docs, every, changed);
+    // Files no doc names, but a test that the docs name covers them.
+    const testText = new Map<string, string | null>();
+    await Promise.all([...found.keys()].map(async (t) => testText.set(t, await nodeFs.readFile(path.join(st.ref.repo, t)))));
+    mentionsViaTests(found, changed, every, (t) => testText.get(t) ?? null);
+    const doc = (name: string) => docs.find((x) => x.rel.toLowerCase().endsWith(`/${name}`))?.md ?? '';
+    addRequirements(found, parseTrace(doc('spec.md'), doc('testplan.md'), doc('ticket.md')));
+    const mentions = Object.fromEntries(found);
+    return { files, note: d.note, base, mentions };
+  });
+  handle('overview', (item: string) => overview(item));
+  handle('resolveRefs', async (item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>> => {
+    const st = store.item(item);
+    if (!st || !Array.isArray(refs)) return [];
+    const files = await filesOf(st.ref.repo);
+    const contents = new Map<string, Promise<string | null>>();
+    return Promise.all(
+      refs.slice(0, 2000).map(async (r) => {
+        const rel = resolvePath(String(r.path), files);
+        if (!rel) return null;
+        let line = typeof r.line === 'number' ? r.line : null;
+        if (line === null && r.symbol) {
+          if (!contents.has(rel)) contents.set(rel, nodeFs.readFile(path.join(st.ref.repo, rel)));
+          const text = await contents.get(rel)!;
+          line = text ? findSymbolLine(text, String(r.symbol)) : null;
+        }
+        return { rel, line };
+      }),
+    );
+  });
+  handle('openInEditor', async (item: string, rel: string, line: number | null) => {
+    const abs = itemRepoPath(item, rel);
+    if (!abs) return;
+    await openInEditor(settings.editor ?? '', abs, typeof line === 'number' && line > 0 ? line : null, (f) => void shell.openPath(f));
+  });
+  handle('editorName', () => {
+    const e = editorCommand(settings.editor ?? '');
+    return e ? path.basename(e).replace(/(64)?\.(exe|cmd|bat)$/i, '') : null;
+  });
+  ipcMain.on('watchDiff', (_e, item: string | null) => {
+    diffStop?.();
+    diffStop = null;
+    const st = item ? store.item(item) : undefined;
+    if (!st || !item) return;
+    // Watched only while the diff is open (cost grows with what's active).
+    diffStop = watchTree(st.ref.repo, () => send({ kind: 'diff-changed', item }), 400);
+  });
+  handle('openExternal', async (url: string) => {
+    if (typeof url === 'string' && /^(https?:|mailto:)/i.test(url)) await shell.openExternal(url);
+  });
+  handle('showFile', (item: string, rel: string) => {
+    const abs = itemRepoPath(item, rel);
+    if (abs) shell.showItemInFolder(abs);
+  });
+}
+
+// ---------- start ----------
+
+const ready = app.whenReady().then(async () => {
+  guardNetwork();
+  nativeTheme.themeSource = 'dark';
+  Menu.setApplicationMenu(null);
+  await loadSettings();
+  try {
+    readState = JSON.parse((await nodeFs.readFile(readStateFile)) ?? '{}');
+  } catch {
+    readState = {};
+  }
+  await store.load();
+  store.watch();
+  store.on((e) => {
+    if (e.kind === 'changed') pushBoard();
+    else if (e.kind === 'doc') send({ kind: 'doc', item: e.item, rel: e.rel });
+    else if (e.kind === 'step-ended') {
+      send({ kind: 'step-ended', item: e.item, session: e.session, phase: e.phase, name: e.name });
+      pushBoard();
+    } else if (e.kind === 'needs-input') {
+      pushBoard();
+      if (settings.notify && Notification.isSupported()) {
+        const n = new Notification({ title: 'Cockpit', body: `${e.name} needs input`, silent: false });
+        n.on('click', () => {
+          showWindow();
+          const s = store.liveSessions().find((x) => x.id === e.session);
+          if (s?.tab && ownTabs().has(s.tab)) send({ kind: 'focus-tab', tab: s.tab });
+        });
+        n.show();
+      }
+    }
+  });
+  await loadLimits();
+  // Only this one small file, not the folder's other traffic.
+  const stopLimits = nodeFs.watch(dataDir, (name) => name === 'rate-limits.json' && void loadLimits());
+  app.on('before-quit', stopLimits);
+  createWindow();
+  createTray();
+  if (!testMode || process.env.COCKPIT_HOTKEY) {
+    globalShortcut.register('Control+Alt+K', () => (win?.isVisible() && win.isFocused() ? win.hide() : showWindow()));
+  }
+  void setupHook();
+  if (!process.env.COCKPIT_NO_LIVENESS) {
+    setInterval(() => void checkLiveness(), 15_000);
+    setTimeout(() => void checkLiveness(), 3000);
+  }
+});
+registerIpc();
+
+app.on('second-instance', showWindow);
+app.on('before-quit', () => {
+  quitting = true;
+  for (const p of ptys.values()) if (p.alive) p.proc.kill();
+  store.close();
+  diffStop?.();
+});
+app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', () => {
+  // Stay in the tray.
+});
+

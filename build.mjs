@@ -1,0 +1,31 @@
+import { build } from 'esbuild';
+import { cp, mkdir, rm } from 'node:fs/promises';
+
+await rm('dist', { recursive: true, force: true });
+await mkdir('dist/renderer', { recursive: true });
+
+const node = { bundle: true, sourcemap: true, logLevel: 'warning', platform: 'node', format: 'cjs', target: 'node22' };
+
+await Promise.all([
+  build({ ...node, entryPoints: ['src/main/main.ts'], outfile: 'dist/main.js', external: ['electron', 'node-pty'] }),
+  build({ ...node, entryPoints: ['src/main/preload.ts'], outfile: 'dist/preload.js', external: ['electron'] }),
+  // The hook runs once per Claude event: plain Node, no source map, nothing but fs/path/os.
+  build({ ...node, sourcemap: false, entryPoints: ['src/hook/hook.ts'], outfile: 'dist/cockpit-hook.js' }),
+  build({
+    bundle: true,
+    sourcemap: true,
+    logLevel: 'warning',
+    entryPoints: ['src/renderer/renderer.ts'],
+    outfile: 'dist/renderer/renderer.js',
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome130',
+  }),
+]);
+
+await Promise.all([
+  cp('src/renderer/index.html', 'dist/renderer/index.html'),
+  cp('src/renderer/styles.css', 'dist/renderer/styles.css'),
+  cp('node_modules/@xterm/xterm/css/xterm.css', 'dist/renderer/xterm.css'),
+  cp('node_modules/highlight.js/styles/github-dark.css', 'dist/renderer/hljs-dark.css'),
+]);

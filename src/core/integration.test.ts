@@ -1,0 +1,428 @@
+import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { build } from 'esbuild';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { installHook, installStatusLine, uninstallHook } from './hookFile';
+import { HOOK_MARK, statusLineCommand } from './hookInstall';
+import { UsageScanner } from './usageScan';
+import { nodeFs } from './nodeFs';
+import { repoDiff } from './git';
+import { Store, type FsAdapter } from './store';
+import { refId } from './items';
+
+const refIdOf = (repo: string, key: string) => refId({ repo, key });
+import type { StatusFile } from './status';
+
+const tmp = (name: string) => mkdtempSync(path.join(tmpdir(), `cockpit-${name}-`));
+let hook = '';
+
+beforeAll(async () => {
+  const out = tmp('hookbuild');
+  hook = path.join(out, `${HOOK_MARK}.js`);
+  await build({ entryPoints: [path.resolve(__dirname, '../hook/hook.ts')], outfile: hook, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
+});
+
+function runHook(input: string, env: Record<string, string>): Promise<{ code: number | null; ms: number }> {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    // Without the COCKPIT_* of the shell running the tests (a Cockpit tab sets them).
+    const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('COCKPIT_')));
+    const p = spawn(process.execPath, [hook], { env: { ...base, ...env }, stdio: ['pipe', 'ignore', 'ignore'] });
+    p.on('exit', (code) => resolve({ code, ms: performance.now() - t0 }));
+    p.stdin.end(input);
+  });
+}
+
+const ev = (event: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ session_id: 'sess-1', hook_event_name: event, cwd: 'C:\\repo', transcript_path: 'C:\\t.jsonl', ...extra });
+
+describe('hook script', () => {
+  it('writes the right status for each of the 5 events, survives broken input and is fast', async () => {
+    const data = tmp('hook');
+    const env = { COCKPIT_DATA: data };
+    const file = path.join(data, 'sessions', 'sess-1.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8')) as StatusFile;
+
+    await runHook(ev('SessionStart'), env);
+    expect(read().status).toBe('ready');
+    await runHook(ev('UserPromptSubmit', { prompt: 'write the tests' }), env);
+    expect(read()).toMatchObject({ status: 'working', firstPrompt: 'write the tests' });
+    await runHook(ev('Notification', { message: 'Claude needs your permission' }), env);
+    expect(read()).toMatchObject({ status: 'needs-input', message: 'Claude needs your permission' });
+    await runHook(ev('Stop'), env);
+    expect(read().status).toBe('ready');
+    await runHook(ev('SessionEnd'), env);
+    expect(existsSync(file)).toBe(false);
+    const closed = JSON.parse(readFileSync(path.join(data, 'sessions', 'closed', 'sess-1.json'), 'utf8')) as StatusFile;
+    expect(closed).toMatchObject({ status: 'ended', firstPrompt: 'write the tests' });
+
+    const broken = tmp('hook-broken');
+    expect((await runHook('{not json', { COCKPIT_DATA: broken })).code).toBe(0);
+    expect((await runHook('', { COCKPIT_DATA: broken })).code).toBe(0);
+    expect((await runHook(JSON.stringify({ session_id: '../evil', hook_event_name: 'Stop' }), { COCKPIT_DATA: broken })).code).toBe(0);
+    expect(existsSync(path.join(broken, 'sessions'))).toBe(false);
+
+    const times: number[] = [];
+    for (let i = 0; i < 10; i++) times.push((await runHook(ev(i % 2 ? 'Stop' : 'UserPromptSubmit', { prompt: 'x' }), env)).ms);
+    const avg = times.reduce((a, b) => a + b, 0) / times.length;
+    expect(avg).toBeLessThan(150);
+  });
+
+  it('writes the work item and phase of a session Cockpit started', async () => {
+    const data = tmp('hook-env');
+    await runHook(ev('SessionStart'), { COCKPIT_DATA: data, COCKPIT_TICKET: 'COCKPIT-1', COCKPIT_PHASE: 'testplan', COCKPIT_TAB: 't1' });
+    const s = JSON.parse(readFileSync(path.join(data, 'sessions', 'sess-1.json'), 'utf8')) as StatusFile;
+    expect(s).toMatchObject({ ticket: 'COCKPIT-1', phase: 'testplan', tab: 't1' });
+  });
+
+  it('as the status line, records the plan limits and prints them', async () => {
+    const data = tmp('hook-status');
+    const input = JSON.stringify({
+      session_id: 's',
+      model: { id: 'claude-opus-5-5' },
+      rate_limits: { five_hour: { used_percentage: 34.4, resets_at: 1795000000 }, seven_day: { used_percentage: 12, resets_at: 1795400000 } },
+    });
+    const out = await new Promise<string>((resolve) => {
+      const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('COCKPIT_')));
+      const p = spawn(process.execPath, [hook, '--statusline'], { env: { ...base, COCKPIT_DATA: data } });
+      let text = '';
+      p.stdout.on('data', (c) => (text += c));
+      p.on('close', () => resolve(text));
+      p.stdin.end(input);
+    });
+    expect(out).toBe('5h 34% · wk 12%');
+    const saved = JSON.parse(readFileSync(path.join(data, 'rate-limits.json'), 'utf8'));
+    expect(saved.fiveHour).toEqual({ pct: 34.4, resetsAt: new Date(1795000000 * 1000).toISOString() });
+    expect(saved.week.pct).toBe(12);
+    // A status line call is no session event: no session files.
+    expect(existsSync(path.join(data, 'sessions'))).toBe(false);
+  });
+
+  it('bundles nothing but fs, path and os', () => {
+    const src = readFileSync(hook, 'utf8');
+    const required = [...src.matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1].replace(/^node:/, ''));
+    expect(new Set(required)).toEqual(new Set(['fs', 'os', 'path']));
+  });
+});
+
+describe('installing the hook', () => {
+  it('keeps the hooks and settings I already have, and adds ours once', async () => {
+    const dir = tmp('settings');
+    const file = path.join(dir, 'settings.json');
+    const mine = {
+      model: 'opus',
+      hooks: {
+        SessionStart: [{ hooks: [{ type: 'command', command: 'powershell.exe -File Kanban-Hook.ps1' }] }],
+        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard.cmd' }] }],
+      },
+    };
+    writeFileSync(file, JSON.stringify(mine));
+    const cmd = `"node" "C:\\x\\${HOOK_MARK}.js"`;
+    expect(await installHook(file, cmd)).toBe('installed');
+    expect(await installHook(file, cmd)).toBe('already');
+    const s = JSON.parse(readFileSync(file, 'utf8'));
+    expect(s.model).toBe('opus');
+    expect(s.hooks.PreToolUse).toEqual(mine.hooks.PreToolUse);
+    expect(s.hooks.SessionStart.flatMap((g: { hooks: Array<{ command: string }> }) => g.hooks.map((h) => h.command))).toEqual([
+      'powershell.exe -File Kanban-Hook.ps1',
+      cmd,
+    ]);
+    for (const e of ['UserPromptSubmit', 'Notification', 'Stop', 'SessionEnd']) expect(s.hooks[e]).toHaveLength(1);
+    expect(JSON.parse(readFileSync(`${file}.before-cockpit`, 'utf8'))).toEqual(mine);
+    await uninstallHook(file);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(mine);
+  });
+
+  it('sets our status line only where there is none, and takes it out again', async () => {
+    const file = path.join(tmp('statusline'), 'settings.json');
+    writeFileSync(file, JSON.stringify({ model: 'opus' }));
+    const cmd = statusLineCommand('node', `C:\\x\\${HOOK_MARK}.js`);
+    expect(await installStatusLine(file, cmd)).toBe('installed');
+    expect(await installStatusLine(file, cmd)).toBe('already');
+    expect(JSON.parse(readFileSync(file, 'utf8')).statusLine).toEqual({ type: 'command', command: cmd, padding: 0 });
+    // A newer Cockpit path replaces our old entry.
+    expect(await installStatusLine(file, statusLineCommand('node', `D:\\y\\${HOOK_MARK}.js`))).toBe('installed');
+    await uninstallHook(file);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ model: 'opus' });
+
+    const mine = { statusLine: { type: 'command', command: 'my-statusline.cmd' } };
+    writeFileSync(file, JSON.stringify(mine));
+    expect(await installStatusLine(file, cmd)).toBe('other');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(mine);
+  });
+
+  it('leaves a settings file alone that isn’t valid JSON', async () => {
+    const file = path.join(tmp('settings-bad'), 'settings.json');
+    writeFileSync(file, '{ broken');
+    expect(await installHook(file, 'x')).toBe('unreadable');
+    expect(readFileSync(file, 'utf8')).toBe('{ broken');
+  });
+});
+
+describe('reading usage from transcripts', () => {
+  const line = (id: string, out: number) =>
+    JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), cwd: 'C:\\Projekte\\cockpit', requestId: `r-${id}`, message: { id, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: out } } }) + '\n';
+
+  it('reads sub-agent transcripts too, then only what was added, waiting for an unfinished line', async () => {
+    const dir = tmp('usage');
+    mkdirSync(path.join(dir, 'C--x', 'sess', 'subagents'), { recursive: true });
+    const main = path.join(dir, 'C--x', 'sess.jsonl');
+    writeFileSync(main, line('a', 10) + line('a', 10) + '{"type":"user"}\n');
+    writeFileSync(path.join(dir, 'C--x', 'sess', 'subagents', 'agent-1.jsonl'), line('b', 5));
+    const scanner = new UsageScanner(dir);
+    expect((await scanner.scan()).map((e) => e.key).sort()).toEqual(['a:r-a', 'a:r-a', 'b:r-b']);
+
+    const half = line('c', 7);
+    writeFileSync(main, readFileSync(main, 'utf8') + half.slice(0, 20));
+    expect(await scanner.scan()).toHaveLength(3);
+    writeFileSync(main, readFileSync(main, 'utf8') + half.slice(20));
+    const all = await scanner.scan();
+    expect(all).toHaveLength(4);
+    expect(all.find((e) => e.key === 'c:r-c')).toMatchObject({ output: 7, project: 'cockpit' });
+  });
+
+  it('skips transcripts nobody touched for over a week', async () => {
+    const dir = tmp('usage-old');
+    mkdirSync(path.join(dir, 'p'));
+    const f = path.join(dir, 'p', 'old.jsonl');
+    writeFileSync(f, line('z', 1));
+    const old = new Date(Date.now() - 10 * 24 * 3600_000);
+    utimesSync(f, old, old);
+    expect(await new UsageScanner(dir).scan()).toEqual([]);
+  });
+});
+
+describe('store', () => {
+  const stores: Store[] = [];
+  afterAll(() => stores.forEach((s) => s.close()));
+
+  it('shows a written status file on the board in under a second', async () => {
+    const data = tmp('store');
+    const store = new Store(nodeFs, data);
+    stores.push(store);
+    await store.load();
+    store.watch();
+    const t0 = performance.now();
+    const seen = new Promise<number>((resolve) => {
+      store.on(() => {
+        if (store.view(new Set()).cards.length > 0) resolve(performance.now() - t0);
+      });
+    });
+    await runHook(ev('SessionStart'), { COCKPIT_DATA: data });
+    const ms = await seen;
+    expect(ms).toBeLessThan(1000);
+    expect(store.view(new Set()).cards[0]).toMatchObject({ kind: 'adhoc', lane: 'idle' });
+  });
+
+  it('offers "phase done too?" when a work item’s step ends, archives an ad-hoc session when it ends', async () => {
+    const data = tmp('steps');
+    const repo = tmp('steps-repo');
+    const store = new Store(nodeFs, data);
+    stores.push(store);
+    await store.load();
+    await store.intake({ text: 'AB-5 Thing', repo, track: 'feature', branch: 'main', base: 'main' });
+    store.watch();
+    const ended: string[] = [];
+    store.on((e) => e.kind === 'step-ended' && ended.push(e.session));
+    const step = (id: string, event: string, env: Record<string, string> = {}) =>
+      runHook(JSON.stringify({ session_id: id, hook_event_name: event, cwd: repo }), { COCKPIT_DATA: data, ...env });
+
+    await step('item-step', 'SessionStart', { COCKPIT_TICKET: 'AB-5', COCKPIT_PHASE: 'spec' });
+    await step('adhoc', 'SessionStart');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(store.view(new Set()).cards.map((c) => c.kind).sort()).toEqual(['adhoc', 'item']);
+    await step('item-step', 'SessionEnd');
+    await step('adhoc', 'SessionEnd');
+    await new Promise((r) => setTimeout(r, 600));
+
+    expect(ended).toEqual(['item-step']);
+    expect(store.view(new Set()).cards.map((c) => c.kind)).toEqual(['item']);
+    const archive = await store.archiveView();
+    expect(archive.adhoc.map((s) => s.id)).toEqual(['adhoc']);
+    expect((await store.findSession('adhoc'))?.cwd).toBe(repo); // resumable from its folder
+    const detail = await store.detail(refIdOf(repo, 'AB-5'));
+    expect(detail?.steps.map((s) => [s.session, s.live])).toEqual([['item-step', false]]);
+  });
+
+  it('creates the work item files from pasted Jira text with the track I picked', async () => {
+    const data = tmp('intake-data');
+    const repo = tmp('intake-repo');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
+    await store.load();
+    const jira = [
+      'SHOP-42: Export orders as CSV',
+      '',
+      'Description',
+      'Customers want to download their orders.',
+      '',
+      'Acceptance criteria',
+      '- A button "Export" on the orders page',
+      '- The file has one row per order',
+    ].join('\n');
+    const r = await store.intake({ text: jira, repo, track: 'bug', branch: 'feature/x', base: 'main' });
+    expect(r.ok).toBe(true);
+    const dir = path.join(repo, '.work', 'SHOP-42');
+    const ticket = readFileSync(path.join(dir, 'ticket.md'), 'utf8');
+    expect(ticket).toContain('# SHOP-42: Export orders as CSV');
+    expect(ticket).toContain('- The file has one row per order');
+    const task = readFileSync(path.join(dir, 'task.md'), 'utf8');
+    expect(task).toMatch(/key: SHOP-42\ntitle: Export orders as CSV\ntrack: bug\nphase: reproduce\n/);
+    expect(task).toContain(`repo: ${repo}`);
+    expect(store.view(new Set()).cards.map((c) => c.key)).toEqual(['SHOP-42']);
+
+    const second = ['ABC-7', 'Title on its own line', 'AC:', '1. first', '2. second'].join('\n');
+    await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' });
+    expect(readFileSync(path.join(repo, '.work', 'ABC-7', 'ticket.md'), 'utf8')).toMatch(/# ABC-7: Title on its own line[\s\S]*- first\n- second/);
+    expect((await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' })).ok).toBe(false);
+  });
+
+  it('creates a work item from a plain prompt or from nothing, with a key made from the repo name', async () => {
+    const data = tmp('free-data');
+    const repo = path.join(tmp('free'), 'gym app');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
+    await store.load();
+    const a = await store.intake({ text: 'Add a rest timer between sets.\nIt should beep. See GYM-1 for context.', repo, track: 'feature', branch: 'main', base: 'main' });
+    expect(a).toMatchObject({ ok: true, key: 'GYMAPP-1' });
+    const dir = path.join(repo, '.work', 'GYMAPP-1');
+    expect(readFileSync(path.join(dir, 'ticket.md'), 'utf8')).toContain('It should beep.');
+    expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toContain('title: Add a rest timer between sets.');
+
+    const b = await store.intake({ text: '', title: 'Clean up', repo, track: 'feature', branch: 'main', base: 'main' });
+    expect(b, JSON.stringify(b)).toMatchObject({ ok: true, key: 'GYMAPP-2' });
+    expect(existsSync(path.join(repo, '.work', 'GYMAPP-2', 'ticket.md'))).toBe(false);
+    expect(store.view(new Set()).cards.map((c) => c.title).sort()).toEqual(['Add a rest timer between sets.', 'Clean up']);
+  });
+
+  it('reloads workflow.yaml on change and keeps the last good one when it breaks', async () => {
+    const data = tmp('wf');
+    const store = new Store(nodeFs, data);
+    stores.push(store);
+    await store.load();
+    store.watch();
+    const changed = () => new Promise<void>((r) => store.on(() => r()));
+    let wait = changed();
+    writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n');
+    await wait;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(store.view(new Set()).tracks.map((t) => t.id)).toEqual(['solo']);
+    wait = changed();
+    writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n      - { id: one }\n');
+    await wait;
+    await new Promise((r) => setTimeout(r, 200));
+    const v = store.view(new Set());
+    expect(v.workflowError).toMatch(/line 5: .*"one" appears twice/);
+    expect(v.tracks.map((t) => t.id)).toEqual(['solo']);
+  });
+});
+
+describe('cost grows with what is active', () => {
+  /** Fake disk that counts what the store reads and watches. */
+  function fakeFs(files: Map<string, string>) {
+    const reads: string[] = [];
+    const watched: string[] = [];
+    const norm = (p: string) => p.replace(/\\/g, '/');
+    const fs: FsAdapter = {
+      async readFile(p) {
+        reads.push(norm(p));
+        return files.get(norm(p)) ?? null;
+      },
+      async readdir(p) {
+        reads.push(norm(p) + '/');
+        const prefix = norm(p) + '/';
+        const names = new Set<string>();
+        for (const k of files.keys()) if (k.startsWith(prefix)) names.add(k.slice(prefix.length).split('/')[0]);
+        return [...names];
+      },
+      async writeFile(p, d) {
+        files.set(norm(p), d);
+      },
+      async remove(p) {
+        files.delete(norm(p));
+      },
+      async mkdir() {},
+      watch(p) {
+        watched.push(norm(p));
+        return () => {};
+      },
+    };
+    return { fs, reads, watched };
+  }
+
+  function world(active: number, archived: number, closed: number) {
+    const files = new Map<string, string>();
+    const items = [];
+    for (let i = 0; i < active + archived; i++) {
+      const key = `K-${i}`;
+      const repo = `C:/repos/r${i % 7}`;
+      items.push({ key, repo, title: key, archivedAt: i < active ? null : '2026-01-01T00:00:00Z' });
+      files.set(`${repo}/.work/${key}/task.md`, `---\nkey: ${key}\ntrack: feature\nphase: spec\n---\n`);
+      files.set(`${repo}/.work/${key}/spec.md`, '# spec');
+    }
+    files.set('D:/data/items.json', JSON.stringify({ items }));
+    for (let i = 0; i < closed; i++) files.set(`D:/data/sessions/closed/c${i}.json`, JSON.stringify({ id: `c${i}`, status: 'ended' }));
+    files.set('D:/data/sessions/live1.json', JSON.stringify({ id: 'live1', status: 'working', cwd: 'C:/x', ticket: null, updatedAt: '', startedAt: '' }));
+    return files;
+  }
+
+  it('reads and watches only active work items and live sessions, however big the archive is', async () => {
+    const small = fakeFs(world(20, 500, 2000));
+    const s1 = new Store(small.fs, 'D:/data');
+    await s1.load();
+    s1.watch();
+    const big = fakeFs(world(20, 5000, 2000));
+    const s2 = new Store(big.fs, 'D:/data');
+    await s2.load();
+    s2.watch();
+
+    expect(small.reads.length).toBe(big.reads.length);
+    expect(small.reads.some((r) => r.includes('/closed'))).toBe(false);
+    expect(small.reads.some((r) => /K-(2\d|[3-9]\d|\d{3,})\//.test(r))).toBe(false); // nothing archived
+    const itemWatches = small.watched.filter((w) => w.includes('/.work/'));
+    expect(itemWatches).toHaveLength(20);
+    expect(s1.view(new Set()).cards).toHaveLength(21); // 20 items + 1 ad-hoc session
+  });
+});
+
+describe('live diff', () => {
+  const git = (cwd: string, ...args: string[]) =>
+    new Promise<void>((res, rej) => execFile('git', args, { cwd }, (e) => (e ? rej(e) : res())));
+
+  it('shows branch against base, including uncommitted and new files, and changes when a file does', async () => {
+    const repo = tmp('git');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    await git(repo, 'checkout', '-q', '-b', 'feature');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\nthree\n');
+    await git(repo, 'commit', '-q', '-am', 'change');
+    writeFileSync(path.join(repo, 'b.txt'), 'new\n');
+
+    let d = await repoDiff(repo, 'main');
+    const a = d.files.find((f) => f.path === 'a.txt')!;
+    expect(a.lines.filter((l) => l.kind !== 'ctx' && l.kind !== 'hunk').map((l) => [l.kind, l.text, l.oldNo ?? l.newNo])).toEqual([
+      ['del', 'two', 2],
+      ['add', 'TWO', 2],
+    ]);
+    expect(d.files.find((f) => f.path === 'b.txt')).toMatchObject({ status: 'untracked' });
+
+    writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\nthree\nfour\n');
+    d = await repoDiff(repo, 'main');
+    expect(d.files.find((f) => f.path === 'a.txt')!.lines.some((l) => l.kind === 'add' && l.text === 'four' && l.newNo === 4)).toBe(true);
+  });
+
+  it('explains a base without commits instead of failing', async () => {
+    const repo = tmp('git-empty');
+    await git(repo, 'init', '-q', '-b', 'main');
+    mkdirSync(path.join(repo, 'src'));
+    writeFileSync(path.join(repo, 'src', 'x.ts'), 'x\n');
+    const d = await repoDiff(repo, 'main');
+    expect(d.note).toMatch(/no commit/);
+    expect(d.files.map((f) => f.path)).toEqual(['src/x.ts']);
+    expect(readdirSync(repo)).toContain('.git');
+  });
+});

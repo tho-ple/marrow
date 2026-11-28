@@ -1,0 +1,91 @@
+import { expect, test } from '@playwright/test';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { card, launch, type Launched } from './app';
+
+let c: Launched;
+test.afterEach(async () => c?.close());
+
+test('a big archive does not slow the board: ready in under a second, watching only active items', async () => {
+  let t0 = 0;
+  c = await launch({
+    setup: (data, projects) => {
+      const items = [];
+      for (let i = 0; i < 520; i++) {
+        const key = `K-${i}`;
+        const repo = path.join(projects, `r${i % 7}`);
+        mkdirSync(path.join(repo, '.work', key), { recursive: true });
+        writeFileSync(path.join(repo, '.work', key, 'task.md'), `---\nkey: ${key}\ntitle: Item ${i}\ntrack: feature\nphase: spec\n---\n`);
+        items.push({ key, repo, title: `Item ${i}`, archivedAt: i < 20 ? null : '2026-01-01T00:00:00Z' });
+      }
+      writeFileSync(path.join(data, 'items.json'), JSON.stringify({ items }));
+      const closed = path.join(data, 'sessions', 'closed');
+      mkdirSync(closed, { recursive: true });
+      for (let i = 0; i < 2000; i++) {
+        writeFileSync(path.join(closed, `c${i}.json`), JSON.stringify({ id: `c${i}`, status: 'ended', cwd: projects, ticket: `K-${i % 520}`, startedAt: '', updatedAt: '' }));
+      }
+      t0 = Date.now();
+    },
+  });
+  const { page, app } = c;
+  const started = Date.now();
+  await expect(page.locator('.card')).toHaveCount(20);
+  const boardMs = Date.now() - started;
+  console.log(`board ready ${boardMs} ms after the window opened; app start to board: ${Date.now() - t0} ms`);
+  expect(boardMs).toBeLessThan(1000);
+  expect(Date.now() - t0).toBeLessThan(3000);
+  const watchedItems = await app.evaluate(() => (globalThis as any).__cockpitStore.watched.filter((w: string) => w.includes('.work')).length);
+  expect(watchedItems).toBe(20);
+});
+
+test('no request leaves the PC: every screen with a recording proxy sees nothing', async () => {
+  const seen: string[] = [];
+  const server = net.createServer((sock) => {
+    sock.once('data', (d) => seen.push(d.toString('latin1').split('\r\n')[0]));
+    sock.destroy();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    c = await launch({
+      env: { COCKPIT_TEST_PROXY: `127.0.0.1:${port}` },
+      items: [
+        {
+          key: 'K-1',
+          repo: 'shop',
+          docs: {
+            'spec.md': '# Spec\n\n[web link](https://example.com)\n\n![remote image](https://example.com/x.png)\n\n```mermaid\ngraph TD; A-->B\n```\n',
+          },
+        },
+      ],
+    });
+    const { page } = c;
+    await card(page, 'K-1').locator('button[title="Docs"]').click();
+    await page.click('.doc-chip:has-text("spec")');
+    await expect(page.locator('.pane-content pre.mermaid svg')).toHaveCount(1);
+    await page.click('.pane-diff');
+    await expect(page.locator('.diff-bar, .pane-content .muted').first()).toBeVisible();
+    await page.click('.tab.board-tab');
+    await page.click('#open-archive');
+    await page.keyboard.press('Escape');
+    await page.click('#new-item');
+    await page.fill('textarea.intake-text','ABC-1 Something\nAcceptance criteria\n- works');
+    await page.keyboard.press('Escape');
+    // Something that would load from the web, if anything could.
+    await page.evaluate(() => {
+      const img = new Image();
+      img.src = 'https://example.com/probe.png';
+      document.body.append(img);
+      void fetch('https://example.com/probe.json').catch(() => {});
+    });
+    await page.waitForTimeout(3000);
+    expect(seen).toEqual([]);
+    // The page's own attempts are blocked inside Cockpit and logged locally, never sent.
+    const log = path.join(c.data, 'blocked-requests.log');
+    const blocked = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    expect(blocked.split('\n').filter(Boolean).every((l) => l.includes('example.com'))).toBe(true);
+  } finally {
+    server.close();
+  }
+});
