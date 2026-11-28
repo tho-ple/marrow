@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeItems, addItem, archive, archivedItems, buildDetail, canArchive, emptyRegistry, refId, restore } from './items';
+import { activeItems, addItem, archive, archivedItems, buildDetail, canArchive, emptyRegistry, itemStatus, refId, restore, slotHolders, slotOf } from './items';
 import type { StatusFile } from './status';
 
 const status = (id: string, over: Partial<StatusFile> = {}): StatusFile => ({
@@ -47,5 +47,23 @@ describe('archive', () => {
     reg = JSON.parse(JSON.stringify(reg));
     reg = restore(reg, id);
     expect(activeItems(reg).map((i) => i.key).sort()).toEqual(['K-1', 'K-2']);
+  });
+});
+
+describe('one active work item per repo and branch (WIP-1)', () => {
+  const items = [
+    { id: 'a', slot: slotOf('C:/R', 'main'), status: 'active' as const, phase: 'spec' },
+    { id: 'b', slot: slotOf('c:/r', 'main'), status: 'backlog' as const, phase: 'spec' },
+    { id: 'c', slot: slotOf('C:/R', 'feature'), status: 'active' as const, phase: 'spec' },
+    { id: 'd', slot: slotOf('C:/R', 'main'), status: 'active' as const, phase: 'done' },
+  ];
+  it('counts only active, unfinished items on the same repo and branch', () => {
+    expect(slotHolders(items, 'b', items[1].slot)).toEqual(['a']);
+    expect(slotHolders(items, 'a', items[0].slot)).toEqual([]);
+    expect(slotHolders(items, 'x', slotOf('C:/R', 'feature'))).toEqual(['c']);
+  });
+  it('reads backlog from task.md; older items without a state are active', () => {
+    expect(itemStatus({ state: 'backlog' })).toBe('backlog');
+    expect(itemStatus({})).toBe('active');
   });
 });

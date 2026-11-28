@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -8,7 +8,7 @@ import { installHook, installStatusLine, uninstallHook } from './hookFile';
 import { HOOK_MARK, statusLineCommand } from './hookInstall';
 import { UsageScanner } from './usageScan';
 import { nodeFs } from './nodeFs';
-import { repoDiff } from './git';
+import { commitAll, pendingChanges, repoDiff } from './git';
 import { Store, type FsAdapter } from './store';
 import { refId } from './items';
 
@@ -213,7 +213,31 @@ describe('store', () => {
     await runHook(ev('SessionStart'), { COCKPIT_DATA: data });
     const ms = await seen;
     expect(ms).toBeLessThan(1000);
-    expect(store.view(new Set()).cards[0]).toMatchObject({ kind: 'adhoc', lane: 'idle' });
+    expect(store.view(new Set()).cards[0]).toMatchObject({ item: null, lane: 'idle' });
+  });
+
+  it('takes over items.json edited outside Cockpit while it runs', async () => {
+    const data = tmp('reg');
+    const repo = tmp('reg-repo');
+    const store = new Store(nodeFs, data);
+    stores.push(store);
+    await store.load();
+    await store.intake({ text: 'AB-1 One', repo, track: 'feature', branch: 'main', base: 'main' });
+    await store.intake({ text: 'AB-2 Two', repo, track: 'feature', branch: 'other', base: 'main' });
+    await store.cancel(refIdOf(repo, 'AB-2'));
+    store.watch();
+    const changed = new Promise<void>((resolve) => store.on((e) => e.kind === 'changed' && resolve()));
+    // By hand: AB-2 back on the board, AB-1 gone from the registry.
+    const reg = JSON.parse(readFileSync(path.join(data, 'items.json'), 'utf8'));
+    reg.items = reg.items.filter((i: { key: string }) => i.key !== 'AB-1').map((i: object) => ({ ...i, archivedAt: null }));
+    writeFileSync(path.join(data, 'items.json'), JSON.stringify(reg));
+    await changed;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store.view(new Set()).items.map((i) => i.key)).toEqual(['AB-2']);
+    // Our next write keeps the hand edit instead of the old list.
+    await store.cancel(refIdOf(repo, 'AB-2'));
+    const after = JSON.parse(readFileSync(path.join(data, 'items.json'), 'utf8'));
+    expect(after.items.map((i: { key: string }) => i.key)).toEqual(['AB-2']);
   });
 
   it('offers "phase done too?" when a work item’s step ends, archives an ad-hoc session when it ends', async () => {
@@ -232,13 +256,15 @@ describe('store', () => {
     await step('item-step', 'SessionStart', { COCKPIT_TICKET: 'AB-5', COCKPIT_PHASE: 'spec' });
     await step('adhoc', 'SessionStart');
     await new Promise((r) => setTimeout(r, 400));
-    expect(store.view(new Set()).cards.map((c) => c.kind).sort()).toEqual(['adhoc', 'item']);
+    // ATT-1: one card per session, each in its own lane; the item's session carries its key.
+    expect(store.view(new Set()).cards.map((c) => [c.session.id, c.key]).sort()).toEqual([['adhoc', null], ['item-step', 'AB-5']]);
     await step('item-step', 'SessionEnd');
     await step('adhoc', 'SessionEnd');
     await new Promise((r) => setTimeout(r, 600));
 
     expect(ended).toEqual(['item-step']);
-    expect(store.view(new Set()).cards.map((c) => c.kind)).toEqual(['item']);
+    expect(store.view(new Set()).cards).toEqual([]);
+    expect(store.view(new Set()).items.map((i) => i.key)).toEqual(['AB-5']);
     const archive = await store.archiveView();
     expect(archive.adhoc.map((s) => s.id)).toEqual(['adhoc']);
     expect((await store.findSession('adhoc'))?.cwd).toBe(repo); // resumable from its folder
@@ -270,7 +296,7 @@ describe('store', () => {
     const task = readFileSync(path.join(dir, 'task.md'), 'utf8');
     expect(task).toMatch(/key: SHOP-42\ntitle: Export orders as CSV\ntrack: bug\nphase: reproduce\n/);
     expect(task).toContain(`repo: ${repo}`);
-    expect(store.view(new Set()).cards.map((c) => c.key)).toEqual(['SHOP-42']);
+    expect(store.view(new Set()).items.map((c) => c.key)).toEqual(['SHOP-42']);
 
     const second = ['ABC-7', 'Title on its own line', 'AC:', '1. first', '2. second'].join('\n');
     await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' });
@@ -292,7 +318,32 @@ describe('store', () => {
     const b = await store.intake({ text: '', title: 'Clean up', repo, track: 'feature', branch: 'main', base: 'main' });
     expect(b, JSON.stringify(b)).toMatchObject({ ok: true, key: 'GYMAPP-2' });
     expect(existsSync(path.join(repo, '.work', 'GYMAPP-2', 'ticket.md'))).toBe(false);
-    expect(store.view(new Set()).cards.map((c) => c.title).sort()).toEqual(['Add a rest timer between sets.', 'Clean up']);
+    expect(store.view(new Set()).items.map((c) => c.title).sort()).toEqual(['Add a rest timer between sets.', 'Clean up']);
+    // WIP-1: the second one on the same branch waits in the backlog.
+    expect(b).toMatchObject({ status: 'backlog' });
+    expect(readFileSync(path.join(repo, '.work', 'GYMAPP-2', 'task.md'), 'utf8')).toContain('state: backlog');
+  });
+
+  it('keeps one active work item per repo and branch: starting another parks the first (WIP-1)', async () => {
+    const data = tmp('wip-data');
+    const repo = tmp('wip-repo');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
+    await store.load();
+    const a = await store.intake({ text: 'WIP-1 First', repo, track: 'feature', branch: 'main', base: 'main' });
+    const b = await store.intake({ text: 'WIP-2 Second', repo, track: 'feature', branch: 'main', base: 'main' });
+    const c = await store.intake({ text: 'WIP-3 Elsewhere', repo, track: 'feature', branch: 'feature/x', base: 'main' });
+    expect([a, b, c].map((r) => r.ok && r.status)).toEqual(['active', 'backlog', 'active']);
+    if (!a.ok || !b.ok) throw new Error('intake failed');
+
+    expect(await store.activate(b.item)).toEqual({ ok: false, blockers: [a.item] });
+    expect(await store.activate(b.item, true)).toEqual({ ok: true, blockers: [a.item] });
+    const status = () => Object.fromEntries(store.view(new Set()).items.map((i) => [i.key, i.status]));
+    expect(status()).toEqual({ 'WIP-1': 'backlog', 'WIP-2': 'active', 'WIP-3': 'active' });
+    expect(readFileSync(path.join(repo, '.work', 'WIP-1', 'task.md'), 'utf8')).toMatch(/state: backlog[\s\S]*parked for WIP-2/);
+    expect(store.activeItemIn(repo + path.sep)).toBe(b.item);
+
+    await store.park(b.item);
+    expect(store.activeItemIn(repo)).toBe(c.ok ? c.item : null); // only feature/x is left active
   });
 
   it('reloads workflow.yaml on change and keeps the last good one when it breaks', async () => {
@@ -381,7 +432,8 @@ describe('cost grows with what is active', () => {
     expect(small.reads.some((r) => /K-(2\d|[3-9]\d|\d{3,})\//.test(r))).toBe(false); // nothing archived
     const itemWatches = small.watched.filter((w) => w.includes('/.work/'));
     expect(itemWatches).toHaveLength(20);
-    expect(s1.view(new Set()).cards).toHaveLength(21); // 20 items + 1 ad-hoc session
+    expect(s1.view(new Set()).items).toHaveLength(20);
+    expect(s1.view(new Set()).cards).toHaveLength(1); // the one live session
   });
 });
 
@@ -409,10 +461,76 @@ describe('live diff', () => {
       ['add', 'TWO', 2],
     ]);
     expect(d.files.find((f) => f.path === 'b.txt')).toMatchObject({ status: 'untracked' });
+    expect(d.ahead).toBe(1);
 
     writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\nthree\nfour\n');
     d = await repoDiff(repo, 'main');
     expect(d.files.find((f) => f.path === 'a.txt')!.lines.some((l) => l.kind === 'add' && l.text === 'four' && l.newNo === 4)).toBe(true);
+  });
+
+  it('on the base branch itself it is only what is not committed yet', async () => {
+    const repo = tmp('git-main');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
+    await git(repo, 'commit', '-q', '-am', 'committed on main');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+    const d = await repoDiff(repo, 'main');
+    expect(d.ahead).toBe(0);
+    expect(d.files.find((f) => f.path === 'a.txt')!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(['three']);
+  });
+
+  it('proposes what is not committed yet, new files too, never .work/; and commits exactly that', async () => {
+    const repo = tmp('git-commit');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
+    mkdirSync(path.join(repo, 'src'));
+    writeFileSync(path.join(repo, 'src', 'b.txt'), 'new\n');
+    // .work/ not ignored here on purpose: Cockpit's own files still stay out.
+    mkdirSync(path.join(repo, '.work', 'K-1'), { recursive: true });
+    writeFileSync(path.join(repo, '.work', 'K-1', 'task.md'), 'x\n');
+
+    const p = await pendingChanges(repo);
+    expect(p.files.sort()).toEqual(['a.txt', 'src/b.txt']);
+    expect(p.diff).toContain('+two');
+
+    expect(await commitAll(repo, '  ')).toMatchObject({ ok: false });
+    const r = await commitAll(repo, 'Add two\n\nAnd a new file.');
+    expect(r.ok).toBe(true);
+    expect(r.hash).toMatch(/^[0-9a-f]{7,}$/);
+    expect((await pendingChanges(repo)).files).toEqual([]);
+    const log = await new Promise<string>((res) => execFile('git', ['log', '-1', '--format=%B', '--name-only'], { cwd: repo }, (_e, out) => res(String(out))));
+    expect(log).toContain('Add two\n\nAnd a new file.');
+    expect(log).toContain('src/b.txt');
+    expect(log).not.toContain('.work');
+  });
+
+  it('commits when .gitignore already ignores .work/ (the usual setup), deleted files too', async () => {
+    const repo = tmp('git-commit-ignored');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, '.gitignore'), '.work/\n');
+    writeFileSync(path.join(repo, 'old.txt'), 'old\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    mkdirSync(path.join(repo, '.work', 'K-1'), { recursive: true });
+    writeFileSync(path.join(repo, '.work', 'K-1', 'task.md'), 'x\n');
+    writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    rmSync(path.join(repo, 'old.txt'));
+    expect((await pendingChanges(repo)).files.sort()).toEqual(['new.txt', 'old.txt']);
+    const r = await commitAll(repo, 'Replace old with new');
+    expect(r).toMatchObject({ ok: true });
+    expect((await pendingChanges(repo)).files).toEqual([]);
   });
 
   it('explains a base without commits instead of failing', async () => {

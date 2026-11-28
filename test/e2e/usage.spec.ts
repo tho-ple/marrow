@@ -26,6 +26,9 @@ test('the top bar shows the plan limits; the dialog shows them and where the tok
     await expect(pill).toContainText('34%');
     await expect(pill).toContainText('81%');
     await expect(pill.locator('.pct.l-warn')).toHaveText('81%');
+    // No 5h / wk labels: the color says how close it is, the tooltip and a click say which is which.
+    await expect(pill).toHaveText('34%81%');
+    await expect(pill).toHaveAttribute('title', /5-hour limit: 34% used[\s\S]*Weekly limit: 81% used/);
     if (shots) await c.page.locator('header.bar').screenshot({ path: path.join(shots, 'usage-pill.png') });
 
     // Claude reports new limits: the pill follows without a reload.

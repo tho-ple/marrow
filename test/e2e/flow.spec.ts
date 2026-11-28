@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { activeView, card, launch, waitForText, type Launched } from './app';
+import { activeView, card, sessionCards, launch, waitForText, type Launched } from './app';
 
 let c: Launched;
 test.afterEach(async () => c?.close());
@@ -16,7 +16,7 @@ test('Start runs the phase skill in the repo with the work item and phase, and t
   expect(p).toMatchObject({ prompt: '/testplan K-1', ticket: 'K-1', phase: 'testplan' });
   expect(p.cwd.toLowerCase()).toBe(path.join(c.projects, 'shop').toLowerCase());
   await page.click('.tab.board-tab');
-  await expect(card(page, 'K-1').locator('.session .s-name')).toHaveText('/testplan K-1');
+  await expect(sessionCards(page, 'K-1').locator('.title')).toHaveText('/testplan K-1');
 });
 
 test('phase done is one click and logged; a written hand-off offers continue', async () => {
@@ -42,11 +42,11 @@ test('phase done is one click and logged; a written hand-off offers continue', a
   await page.keyboard.press('Control+C');
   await expect.poll(() => page.evaluate((t) => (window as any).__cockpit.state.tabs.get(t)?.exited, tab), { timeout: 20_000 }).toBe(true);
   await page.click('.tab.board-tab');
-  await expect(card(page, 'K-1').locator('.session')).toHaveCount(0, { timeout: 10_000 });
+  await expect(sessionCards(page, 'K-1')).toHaveCount(0, { timeout: 10_000 });
   // closing the step offers "phase done too?"
   await expect(page.locator('.toast', { hasText: 'testplan done too?' })).toHaveCount(1);
 
-  await page.locator('.card[data-key="K-1"] button[title="Details: steps, log, phases"]').click();
+  await page.locator('.item[data-key="K-1"] button[title="Details: steps, log, phases"]').click();
   await expect(page.locator('.steps li.closed .s-name')).toHaveText('/testplan K-1');
   await page.keyboard.press('Escape');
 
@@ -71,7 +71,7 @@ test('FLOW-5: a step from an earlier phase closing does not ask whether the curr
   await page.locator(`.term[data-tab="${tab}"] .xterm`).click();
   await page.keyboard.press('Control+C');
   await expect.poll(() => page.evaluate((t) => (window as any).__cockpit.state.tabs.get(t)?.exited, tab), { timeout: 20_000 }).toBe(true);
-  await expect(card(page, 'K-1').locator('.session')).toHaveCount(0, { timeout: 10_000 });
+  await expect(sessionCards(page, 'K-1')).toHaveCount(0, { timeout: 10_000 });
   await page.waitForTimeout(1000);
   await expect(page.locator('.toast', { hasText: 'done too?' })).toHaveCount(0);
 });

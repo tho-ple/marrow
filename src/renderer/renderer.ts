@@ -74,7 +74,7 @@ function activate(view: string): void {
     // WS-5: the work item's docs sit next to its session; an ad-hoc session has none.
     const item = itemOfTab(view);
     workView.classList.toggle('no-pane', !item);
-    void pane.show(item, !docsOnly);
+    void pane.show(item);
     requestAnimationFrame(refitAll);
   } else {
     void pane.leaveDoc();
@@ -189,7 +189,7 @@ api.on((e: MainEvent) => {
         if (s && state.focusOrder[0] !== s.session.id) noteFocus(s.session.id);
         const item = itemOfTab(state.view);
         workView.classList.toggle('no-pane', !item);
-        if (item !== pane.item) void pane.show(item);
+        void pane.show(item);
       }
       break;
     }
@@ -222,7 +222,7 @@ api.on((e: MainEvent) => {
       // FLOW-5: closing a step offers to mark the phase done too — only the phase the step
       // was started for. A step from an earlier phase (or with no phase) says nothing about this one.
       const card = cardOf(e.item);
-      if (!card || card.kind !== 'item' || !card.phase || card.phase === 'done') break;
+      if (!card || !card.phase || card.phase === 'done') break;
       if (e.phase !== card.phase) break;
       const name = e.name.length > 40 ? `${e.name.slice(0, 39)}…` : e.name;
       toast(`Step “${name}” closed. ${card.key}: ${card.phase} done too?`, [
@@ -234,6 +234,23 @@ api.on((e: MainEvent) => {
           },
         },
         { label: 'Not yet', run: () => {} },
+      ], 20000);
+      break;
+    }
+    case 'commit-proposed': {
+      // A step left code uncommitted: review it as one commit, the smallest step to the next working version.
+      const card = cardOf(e.item);
+      if (!card) break;
+      toast(`${card.key}: ${e.files} file${e.files === 1 ? '' : 's'} changed. Commit proposed, review the diff.`, [
+        {
+          label: 'Review',
+          primary: true,
+          run: () => {
+            pane.openDiffFor(e.item);
+            actions.openDocsTab(e.item);
+          },
+        },
+        { label: 'Later', run: () => {} },
       ], 20000);
       break;
     }

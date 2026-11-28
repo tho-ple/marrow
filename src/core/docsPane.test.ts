@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { autoOpen, changedBlocks, changedLines, isChangedSinceRead } from './docsPane';
+import { diffScope } from './diff';
+import { autoOpen, changedBlocks, changedLines, docSize, isChangedSinceRead, isSpecDoc, isSpecPhase } from './docsPane';
 
 describe('docs open by themselves', () => {
   const now = 1_000_000;
@@ -36,5 +37,38 @@ describe('changed since read', () => {
       [8, 9],
     ];
     expect(changedBlocks(blocks, lines)).toEqual([2, 4]);
+  });
+});
+
+describe('what the pane shows', () => {
+  it('shows only the spec while the spec phase runs', () => {
+    expect(isSpecPhase('spec')).toBe(true);
+    expect(isSpecPhase(' Spec ')).toBe(true);
+    expect(isSpecPhase('build')).toBe(false);
+    expect(isSpecPhase(null)).toBe(false);
+    expect(isSpecDoc('.work/K-1/spec.md')).toBe(true);
+    expect(isSpecDoc('.work/K-1/testplan.md')).toBe(false);
+    expect(isSpecDoc('.work/K-1/myspec.md')).toBe(false);
+  });
+  it('says what the diff covers', () => {
+    expect(diffScope('main', 0).title).toBe('Uncommitted changes');
+    expect(diffScope('main', 0).detail).toContain("committed work isn't shown");
+    expect(diffScope('main', 3)).toEqual({ title: 'Branch vs main', detail: '3 commits not on main, plus uncommitted changes' });
+    expect(diffScope('main', 1).detail).toBe('1 commit not on main, plus uncommitted changes');
+    expect(diffScope('main', 0, 'next')).toEqual({ title: 'Next commit', detail: "what isn't committed yet, against the last commit" });
+    expect(diffScope('main', 2, 'next').detail).toContain('2 commits on the branch already');
+  });
+});
+
+describe('doc size and budget', () => {
+  it('counts lines and approximate tokens, ignoring trailing newlines and CRLF', () => {
+    expect(docSize('.work/K-1/notes.md', 'abcd\r\nefgh\n\n')).toEqual({ lines: 2, tokens: 3, budget: null, over: false });
+    expect(docSize('.work/K-1/notes.md', '')).toMatchObject({ lines: 0, tokens: 0 });
+  });
+  it('gives spec.md and testplan.md a token budget and warns only over it', () => {
+    expect(docSize('.work/K-1/spec.md', 'x'.repeat(4 * 2500))).toMatchObject({ budget: 2500, over: false });
+    expect(docSize('.work/K-1/spec.md', 'x'.repeat(4 * 2500 + 1))).toMatchObject({ budget: 2500, over: true });
+    expect(docSize('.work/K-1/TestPlan.md', 'x'.repeat(4 * 2001))).toMatchObject({ budget: 2000, over: true });
+    expect(docSize('.work/K-1/debrief.md', 'x'.repeat(40_000)).over).toBe(false);
   });
 });

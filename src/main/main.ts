@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
 import { groupDocs } from '../core/docs';
-import { changedLines, isChangedSinceRead, type ReadState } from '../core/docsPane';
-import { currentBranch, defaultBase, isGitRepo, repoDiff, repoFiles } from '../core/git';
+import { changedLines, docSize, isChangedSinceRead, type ReadState } from '../core/docsPane';
+import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingChanges, repoDiff, repoFiles } from '../core/git';
+import { cleanDraft, commitPrompt, hashText } from '../core/commit';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
 import { buildOverview, section } from '../core/overview';
 import { installHook } from '../core/hookFile';
@@ -23,7 +24,7 @@ import { Store } from '../core/store';
 import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
-import type { DiffView, ExistingItem, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import type { CommitDraft, DiffScope, DiffView, ExistingItem, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
 
@@ -397,7 +398,7 @@ async function overview(item: string): Promise<OverviewView | null> {
   for (const p of o.phases) if (p.doc) p.doc = `.work/${st.ref.key}/${p.doc}`;
   const handoffDoc = docs.find((d) => /\/handoff\.md$/i.test(d.rel));
   const html = (md: string | null) => (md ? renderDoc(md).html : null);
-  const card = store.view(ownTabs()).cards.find((c) => c.id === item);
+  const card = store.view(ownTabs()).items.find((c) => c.id === item);
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -486,7 +487,14 @@ function registerIpc(): void {
       .sort((a, b) => a.name.localeCompare(b.name));
   });
 
-  handle('openClaude', (o: OpenClaude) => openClaude(o));
+  handle('openClaude', (o: OpenClaude) => {
+    // A new session in a folder with an active work item joins it, unless I said none (item: null).
+    const item = o.item === undefined ? store.activeItemIn(o.cwd) : o.item;
+    return openClaude({ ...o, item });
+  });
+  handle('activeItemIn', (folder: string) => store.activeItemIn(folder));
+  handle('activate', (item: string, parkOthers?: boolean) => store.activate(item, parkOthers));
+  handle('park', (item: string) => store.park(item));
   handle('openShell', (cwd: string) => openShell(cwd));
   ipcMain.on('write', (_e, tab: string, data: string) => {
     const p = ptys.get(tab);
@@ -518,13 +526,13 @@ function registerIpc(): void {
   handle('startStep', (item: string, prompt?: string) => {
     const st = store.item(item);
     if (!st) return null;
-    const v = store.view(ownTabs()).cards.find((c) => c.id === item);
+    const v = store.view(ownTabs()).items.find((c) => c.id === item);
     const cmd = prompt ?? (v?.next?.kind === 'skill' ? v.next.command : undefined);
     return openClaude({ cwd: st.ref.repo, prompt: cmd, item, phase: st.front.phase });
   });
   handle('runTool', async (item: string) => {
     const st = store.item(item);
-    const v = store.view(ownTabs()).cards.find((c) => c.id === item);
+    const v = store.view(ownTabs()).items.find((c) => c.id === item);
     if (!st || v?.next?.kind !== 'tool') return null;
     const tool = v.next.command;
     await store.log(item, `${st.front.phase} · tool run: ${tool}`);
@@ -539,6 +547,7 @@ function registerIpc(): void {
   handle('detach', (s: string) => store.detach(s));
   handle('rename', (s: string, name: string) => store.rename(s, name));
   handle('archive', (item: string) => store.archive(item));
+  handle('cancel', (item: string, note?: string) => store.cancel(item, note));
   handle('restore', (item: string) => store.restore(item));
   handle('archiveView', () => store.archiveView());
   handle('detail', (item: string) => store.detail(item));
@@ -606,7 +615,7 @@ function registerIpc(): void {
     if (src === null) return null;
     const before = readState[readStateKey(abs)];
     const lines = before !== undefined && before !== src ? [...changedLines(before, src)] : [];
-    return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined };
+    return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined, size: docSize(rel, src) };
   });
   handle('markRead', async (item: string, rel: string) => {
     const abs = itemRepoPath(item, rel);
@@ -624,11 +633,27 @@ function registerIpc(): void {
     const doc = /testplan\.md$/i.test(rel) ? 'testplan' : 'spec';
     return why(parseTrace(spec, plan, ticket), doc, line, section);
   });
-  handle('diff', async (item: string): Promise<DiffView> => {
+  handle('commitDraft', (item: string, redraft?: boolean) => draftCommit(item, redraft === true));
+  handle('commit', async (item: string, message: string) => {
     const st = store.item(item);
-    if (!st) return { files: [], note: 'Unknown work item.', base: '', mentions: {} };
+    if (!st) return { ok: false, error: 'Unknown work item.' };
+    const r = await commitAll(st.ref.repo, String(message ?? ''));
+    if (r.ok) {
+      drafts.delete(item);
+      await store.log(item, `${st.front.phase} · commit`, `${r.hash} ${String(message).split('\n')[0]}`);
+      send({ kind: 'diff-changed', item });
+      pushBoard();
+    }
+    return r;
+  });
+  handle('diff', async (item: string, want?: DiffScope): Promise<DiffView> => {
+    const st = store.item(item);
+    if (!st) return { files: [], note: 'Unknown work item.', base: '', ahead: 0, mentions: {}, scope: 'branch', pending: 0 };
     const base = st.front.base || 'main';
-    const d = await repoDiff(st.ref.repo, base);
+    const pending = (await pendingChanges(st.ref.repo)).files.length;
+    // Something to commit: show what the commit would take, unless I asked for the whole branch.
+    const scope: DiffScope = want ?? (pending > 0 ? 'next' : 'branch');
+    const d = await repoDiff(st.ref.repo, scope === 'next' ? 'HEAD' : base);
     // The work item's own docs are what the diff is read against, not part of it.
     const files = d.files.filter((f) => !/^\.work\//.test(f.path));
     const [docs, all] = await Promise.all([itemDocs(item), filesOf(st.ref.repo)]);
@@ -642,7 +667,8 @@ function registerIpc(): void {
     const doc = (name: string) => docs.find((x) => x.rel.toLowerCase().endsWith(`/${name}`))?.md ?? '';
     addRequirements(found, parseTrace(doc('spec.md'), doc('testplan.md'), doc('ticket.md')));
     const mentions = Object.fromEntries(found);
-    return { files, note: d.note, base, mentions };
+    const ahead = scope === 'next' ? await branchAhead(st.ref.repo, base) : d.ahead;
+    return { files, note: d.note, base, ahead, mentions, scope, pending };
   });
   handle('overview', (item: string) => overview(item));
   handle('resolveRefs', async (item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>> => {
@@ -690,6 +716,54 @@ function registerIpc(): void {
   });
 }
 
+// ---------- proposed commits ----------
+
+/** Drafted messages per work item, with the hash of the changes they were drafted from. */
+const drafts = new Map<string, { hash: string; message: string }>();
+const drafting = new Map<string, Promise<CommitDraft>>();
+
+function runClaudeOnStdin(input: string): Promise<string | null> {
+  const { file, pre } = claudeCommand();
+  return new Promise((resolve) => {
+    const child = execFile(file, [...pre, '-p'], { windowsHide: true, timeout: 120_000, cwd: os.homedir(), maxBuffer: 4 * 1024 * 1024 }, (err, out) =>
+      resolve(err ? null : String(out)),
+    );
+    child.stdin?.end(input);
+  });
+}
+
+/** The message for what isn't committed yet: the cached one while the changes are the same. */
+function draftCommit(item: string, redraft: boolean): Promise<CommitDraft> {
+  const running = drafting.get(item);
+  if (running && !redraft) return running;
+  const p = (async (): Promise<CommitDraft> => {
+    const st = store.item(item);
+    if (!st) return { message: null, stale: false, error: 'Unknown work item.' };
+    const ch = await pendingChanges(st.ref.repo);
+    if (ch.files.length === 0) return { message: null, stale: false, error: 'Nothing to commit.' };
+    const hash = hashText(`${ch.files.join('\n')}\n${ch.diff}`);
+    const have = drafts.get(item);
+    if (have && have.hash === hash && !redraft) return { message: have.message, stale: false };
+    const out = await runClaudeOnStdin(commitPrompt({ key: st.ref.key, title: st.front.title, ...ch }));
+    const message = out === null ? null : cleanDraft(out);
+    if (!message) return { message: have?.message ?? null, stale: !!have, error: 'Claude could not draft a message; write one yourself.' };
+    drafts.set(item, { hash, message });
+    return { message, stale: false };
+  })().finally(() => drafting.delete(item));
+  drafting.set(item, p);
+  return p;
+}
+
+/** A step ended: if it left code not committed, draft the commit and offer it for review. */
+async function proposeCommit(item: string): Promise<void> {
+  const st = store.item(item);
+  if (!st || !(await isGitRepo(st.ref.repo))) return;
+  const files = (await pendingChanges(st.ref.repo)).files.length;
+  if (files === 0) return;
+  send({ kind: 'commit-proposed', item, files });
+  void draftCommit(item, false);
+}
+
 // ---------- start ----------
 
 const ready = app.whenReady().then(async () => {
@@ -710,6 +784,7 @@ const ready = app.whenReady().then(async () => {
     else if (e.kind === 'step-ended') {
       send({ kind: 'step-ended', item: e.item, session: e.session, phase: e.phase, name: e.name });
       pushBoard();
+      void proposeCommit(e.item);
     } else if (e.kind === 'needs-input') {
       pushBoard();
       if (settings.notify && Notification.isSupported()) {

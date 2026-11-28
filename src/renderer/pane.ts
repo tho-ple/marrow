@@ -2,13 +2,14 @@ import DOMPurify from 'dompurify';
 import mermaid from 'mermaid';
 import { buildPrompt, deleteComment, editComment, sendTarget, type Comment } from '../core/comments';
 import { findCodeRefs, type Mention } from '../core/coderefs';
-import { sideBySide, type DiffFile, type DiffLine } from '../core/diff';
-import { autoOpen } from '../core/docsPane';
+import { fileFingerprint, stillViewed, type Viewed } from '../core/commit';
+import { diffScope, sideBySide, type DiffFile, type DiffLine } from '../core/diff';
+import { autoOpen, isSpecDoc, isSpecPhase } from '../core/docsPane';
 import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
-import type { OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
+import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
-import { phaseDone } from './board';
+import { ensureActive, phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
 import { toast } from './ui';
@@ -25,9 +26,10 @@ const newId = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`;
 export class Pane {
   readonly el: HTMLElement;
   private title = h('div.pane-title');
-  private list = h('nav.pane-docs', { 'aria-label': 'Docs of this work item' });
-  private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: phases, last step, what is next (from task.md)' });
-  private diffBtn = h('button.pane-diff', { text: 'Diff', title: 'Live diff of the branch against its base, with what the docs say about each file' });
+  private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: phases, last step, what is next, and its docs (from task.md)' });
+  private diffBtn = h('button.pane-diff', { text: 'Changes', title: 'Live diff of the working tree against the work item’s base, with what the docs say about each file' });
+  private specLabel = h('span.pane-spec', { text: 'spec.md', title: 'In the spec phase the pane shows the spec; the overview comes once the spec is done' });
+  private specDoneBtn = h('button.mini.pane-spec-done', { text: '✓ spec done', title: 'Mark the spec phase done; the pane then shows the overview' });
   private scroll = h('div.pane-scroll');
   private content = h('article.pane-content');
   private tray = h('div.pane-tray');
@@ -40,18 +42,25 @@ export class Pane {
   mode: 'doc' | 'diff' | 'overview' = 'overview';
   diffLayout: 'inline' | 'side' = 'inline';
   lastInteraction: number | null = null;
+  /** Spec phase: the pane shows spec.md only (see isSpecPhase). */
+  specMode = false;
   private docs: PaneDoc[] = [];
   private lastDoc = new Map<string, string>();
   private comments = new Map<string, Comment[]>();
   private load = 0;
   private whyTarget: HTMLElement | null = null;
+  /** The diff scope I picked; null: Cockpit picks (the next commit when there is one). */
+  private diffWant: DiffScope | null = null;
+  private startDiff: string | null = null;
+  /** The proposed-commit box per work item, kept so a typed message survives live refreshes. */
+  private commits = new Map<string, { el: HTMLElement; msg: HTMLTextAreaElement; head: HTMLElement; info: HTMLElement; edited: boolean }>();
 
   constructor() {
     this.scroll.append(this.content);
     this.el = h(
       'aside.pane',
       {},
-      h('header.pane-head', {}, this.title, this.overviewBtn, this.list, this.diffBtn),
+      h('header.pane-head', {}, this.title, h('nav.pane-tabs', {}, this.overviewBtn, this.diffBtn), this.specLabel, h('span.spacer'), this.specDoneBtn),
       this.scroll,
       this.tray,
       this.selBtn,
@@ -64,6 +73,10 @@ export class Pane {
     this.el.addEventListener('keydown', touch);
     this.diffBtn.addEventListener('click', () => void (this.mode === 'diff' ? this.openOverview() : this.openDiff()));
     this.overviewBtn.addEventListener('click', () => void this.openOverview());
+    this.specDoneBtn.addEventListener('click', () => {
+      const card = this.item ? cardOf(this.item) : undefined;
+      if (card) void phaseDone(card);
+    });
     this.content.addEventListener('click', (e) => this.onClick(e));
     this.content.addEventListener('mouseup', () => setTimeout(() => this.onSelect(), 0));
     this.content.addEventListener('mouseover', (e) => this.onHover(e));
@@ -81,31 +94,63 @@ export class Pane {
 
   // ---------- which work item ----------
 
-  /** `beside`: next to a session's terminal (not the docs-only tab). */
-  async show(item: string | null, beside = true): Promise<void> {
+  async show(item: string | null): Promise<void> {
     if (item === this.item) {
-      if (item) await this.refreshList();
+      if (item) await this.syncPhase();
       return;
     }
     await this.leaveDoc();
     api.watchDiff(null);
     this.item = item;
+    this.diffWant = null;
     this.rel = null;
     this.mode = 'overview';
     this.el.classList.toggle('hidden', !item);
     if (!item) return;
     const card = cardOf(item);
     this.title.replaceChildren(h('strong', { text: card?.key ?? '' }), ' ', h('span', { text: card?.title ?? '' }));
+    this.specMode = isSpecPhase(card?.phase);
     await this.refreshList();
-    // Where I left this work item. The first time: next to a session the doc its phase works
-    // on (spec.md in "spec"); on its own, the overview of where the work item is.
-    const start = this.lastDoc.get(item);
-    const phase = (card?.phase ?? '').toLowerCase();
-    const phaseDoc = beside ? this.docs.find((d) => [`${phase}.md`, `${phase}s.md`].includes(d.rel.split('/').pop()!.toLowerCase())) : undefined;
-    const doc = start ? (start === OVERVIEW ? undefined : this.docs.find((d) => d.rel === start)) : phaseDoc;
+    await this.openStart();
+    this.renderTray();
+  }
+
+  /** Open the diff of this work item: now if it's shown, else as soon as it is (a proposed commit's "Review"). */
+  openDiffFor(item: string): void {
+    if (this.item === item) void this.openDiff();
+    else this.startDiff = item;
+  }
+
+  /** In the spec phase the spec; otherwise where I left this work item, the overview the first time. */
+  private async openStart(): Promise<void> {
+    if (!this.item) return;
+    if (this.startDiff === this.item) {
+      this.startDiff = null;
+      return this.openDiff();
+    }
+    if (this.specMode) return this.openDoc(this.specRel());
+    const start = this.lastDoc.get(this.item);
+    const doc = start && start !== OVERVIEW ? this.docs.find((d) => d.rel === start) : undefined;
     if (doc) await this.openDoc(doc.rel);
     else await this.openOverview();
-    this.renderTray();
+  }
+
+  private specRel(): string | null {
+    return this.docs.find((d) => isSpecDoc(d.rel))?.rel ?? null;
+  }
+
+  /** The board moved on (or back): leaving the spec phase switches the pane to the overview. */
+  async syncPhase(): Promise<void> {
+    if (!this.item) return;
+    const spec = isSpecPhase(cardOf(this.item)?.phase);
+    await this.refreshList();
+    if (spec === this.specMode) return;
+    await this.leaveDoc();
+    if (this.mode === 'diff') api.watchDiff(null);
+    this.specMode = spec;
+    this.mode = 'overview';
+    if (spec) await this.openDoc(this.specRel());
+    else await this.openOverview();
   }
 
   private async refreshList(): Promise<void> {
@@ -114,24 +159,33 @@ export class Pane {
     this.renderList();
   }
 
+  /** Two tabs, Overview and Changes; in the spec phase only the spec. */
   private renderList(): void {
-    this.list.replaceChildren(
-      ...this.docs.filter((d) => !isTask(d.rel)).map((d) =>
-        h(
-          'button.doc-chip',
-          {
-            class: [this.mode === 'doc' && d.rel === this.rel ? 'active' : '', d.changed && d.rel !== this.rel ? 'changed' : ''].join(' '),
-            title: d.changed && d.rel !== this.rel ? `${d.rel} · changed since I last read it` : d.rel,
-            'data-rel': d.rel,
-            onclick: () => void this.openDoc(d.rel),
-          },
-          d.name,
-          d.changed && d.rel !== this.rel ? h('span.chg', { text: '●' }) : null,
-        ),
-      ),
-    );
+    this.overviewBtn.classList.toggle('hidden', this.specMode);
+    this.diffBtn.classList.toggle('hidden', this.specMode);
+    this.specLabel.classList.toggle('hidden', !this.specMode);
+    this.specDoneBtn.classList.toggle('hidden', !this.specMode || !this.item || !cardOf(this.item));
     this.diffBtn.classList.toggle('active', this.mode === 'diff');
     this.overviewBtn.classList.toggle('active', this.mode === 'overview');
+  }
+
+  /** A button that opens a doc, with the mark when it changed since I last read it (WS-7). */
+  private docButton(rel: string, text: string, stop = false): HTMLElement {
+    const changed = this.docs.find((d) => d.rel === rel)?.changed ?? false;
+    return h(
+      'button.mini.doc-link',
+      {
+        class: changed ? 'changed' : '',
+        'data-rel': rel,
+        title: changed ? `${rel} · changed since I last read it` : `Open ${rel}`,
+        onclick: (e: MouseEvent) => {
+          if (stop) e.preventDefault();
+          void this.openDoc(rel);
+        },
+      },
+      text,
+      changed ? h('span.chg', { text: '●' }) : null,
+    );
   }
 
   /** Closing a doc stores what I read, so the next change can be shown (WS-7). */
@@ -150,7 +204,7 @@ export class Pane {
     this.mode = 'doc';
     if (!rel) {
       this.rel = null;
-      this.content.replaceChildren(h('p.empty', { text: 'No docs in this work item yet. They appear here as soon as a step writes them.' }));
+      this.content.replaceChildren(h('p.empty', { text: this.specMode ? 'No spec.md yet. It appears here as soon as the spec step writes it.' : 'No docs in this work item yet. They appear here as soon as a step writes them.' }));
       this.renderList();
       return;
     }
@@ -164,7 +218,7 @@ export class Pane {
     const top = sameDoc ? this.scroll.scrollTop : 0;
     const openDetails = sameDoc ? [...this.content.querySelectorAll('details')].map((d) => d.open) : null;
     this.rel = rel;
-    this.lastDoc.set(this.item, rel);
+    if (!this.specMode) this.lastDoc.set(this.item, rel);
     this.renderDoc(doc);
     if (openDetails) this.content.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? d.open));
     this.renderList();
@@ -267,8 +321,8 @@ export class Pane {
 
     const nextButtons: HTMLElement[] = [];
     if (card && o.next) {
-      if (o.next.kind === 'skill') nextButtons.push(h('button.mini.primary', { text: `start ${o.next.command}`, onclick: async () => actions.opened(await api.startStep(card.id)) }));
-      if (o.next.kind === 'tool') nextButtons.push(h('button.mini.primary', { text: `run ${o.next.command}`, onclick: async () => actions.opened(await api.runTool(card.id)) }));
+      if (o.next.kind === 'skill') nextButtons.push(h('button.mini.primary', { text: `start ${o.next.command}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.startStep(card.id)) }));
+      if (o.next.kind === 'tool') nextButtons.push(h('button.mini.primary', { text: `run ${o.next.command}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.runTool(card.id)) }));
       if (o.next.kind !== 'done' && o.next.kind !== 'unknown') nextButtons.push(h('button.mini', { text: `✓ ${f.phase} done`, onclick: () => void phaseDone(card) }));
     }
     const sanitized = (html: string) => {
@@ -320,16 +374,7 @@ export class Pane {
             {},
             h('span.ov-mark', { text: mark[p.state] }),
             h('span.ov-pname', { text: p.id }),
-            p.doc
-              ? h('button.mini', {
-                  text: p.doc.split('/').pop()!,
-                  title: `Open ${p.doc}`,
-                  onclick: (e: MouseEvent) => {
-                    e.preventDefault();
-                    void this.openDoc(p.doc);
-                  },
-                })
-              : null,
+            p.doc ? this.docButton(p.doc, p.doc.split('/').pop()!, true) : null,
             h('span.spacer'),
             p.entries.length ? h('span.muted.small', { text: `${p.entries.length} entr${p.entries.length === 1 ? 'y' : 'ies'}${last?.date ? ` · ${last.date}` : ''}` }) : h('span.muted.small', { text: p.state === 'todo' ? '' : 'no log' }),
           ),
@@ -357,7 +402,7 @@ export class Pane {
         h('h2.ov-h', { text: 'Phases' }),
         phases,
         other,
-        docs.length ? h('div.ov-docs', {}, h('span.muted', { text: 'Docs: ' }), docs.map((d) => h('button.mini', { text: d.split('/').pop()!.replace(/\.md$/i, ''), onclick: () => void this.openDoc(d) }))) : null,
+        docs.length ? h('div.ov-docs', {}, h('span.muted', { text: 'Docs: ' }), docs.map((d) => this.docButton(d, d.split('/').pop()!.replace(/\.md$/i, '')))) : null,
         taskRel ? h('p.muted.small', {}, h('a', { href: '#', 'data-jump-doc': taskRel, 'data-jump-line': '0', text: 'task.md as written' })) : null,
       ),
     );
@@ -389,7 +434,23 @@ export class Pane {
       }
     }
     const note = marked > 0 ? h('p.changed-note', { text: `Changed since you last read it: ${marked} part${marked === 1 ? '' : 's'} highlighted.` }) : null;
-    this.content.replaceChildren(...([h("p.path", { text: doc.rel }), note, meta, body].filter(Boolean) as HTMLElement[]));
+    const path = this.specMode
+      ? h('p.path', {}, h('span', { text: doc.rel }), this.sizeTag(doc))
+      : h('p.path', {}, h('a.back', { href: '#', 'data-back': '', title: 'Back to the overview', text: '← Overview' }), h('span', { text: ` · ${doc.rel}` }), this.sizeTag(doc));
+    this.content.replaceChildren(...([path, note, meta, body].filter(Boolean) as HTMLElement[]));
+  }
+
+  /** Lines and approx. tokens; spec.md and testplan.md also show their budget and warn over it (COCKPIT-3). */
+  private sizeTag(doc: OpenedDoc): HTMLElement {
+    const { lines, tokens, budget, over } = doc.size;
+    const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    const text = `${lines} lines · ~${fmt(tokens)}${budget ? ` / ${fmt(budget)}` : ''} tokens${over ? ' · over budget' : ''}`;
+    const title = budget
+      ? over
+        ? `About ${tokens} tokens, budget ${budget}. The agent re-reads this doc in later phases and sessions, so every extra line is paid again. Cut prose, keep the IDs, paths and Done when: lines.`
+        : `About ${tokens} tokens of a ${budget} budget. The agent re-reads this doc in later phases and sessions.`
+      : `About ${tokens} tokens (characters / 4)`;
+    return h('span.doc-size', { class: over ? 'over' : '', title, text });
   }
 
   private async renderMermaid(): Promise<void> {
@@ -410,6 +471,11 @@ export class Pane {
       this.openCode(code.dataset.rel ?? '', Number(code.dataset.line) || null);
       return;
     }
+    if (target.closest('[data-back]')) {
+      e.preventDefault();
+      void this.openOverview();
+      return;
+    }
     const jump = target.closest<HTMLElement>('[data-jump-doc]');
     if (jump) {
       e.preventDefault();
@@ -422,7 +488,10 @@ export class Pane {
       const t = resolveLink(this.rel, a.getAttribute('href') ?? '');
       if (t.kind === 'anchor') this.content.querySelector(`#${CSS.escape(t.id)}`)?.scrollIntoView({ block: 'start' });
       else if (t.kind === 'external') void api.openExternal(t.url);
-      else if (t.kind === 'doc') void this.openDoc(t.rel);
+      else if (t.kind === 'doc') {
+        if (this.specMode && !isSpecDoc(t.rel)) toast('Other docs open from the overview once the spec is done.');
+        else void this.openDoc(t.rel);
+      }
       else if (t.kind === 'file') this.openCode(t.rel, null);
       return;
     }
@@ -445,6 +514,11 @@ export class Pane {
     const decision = autoOpen(rel, card?.key ?? null, this.lastInteraction, Date.now());
     if (decision === 'ignore') return;
     await this.refreshList();
+    if (this.specMode) {
+      // Only the spec is shown in the spec phase; other docs wait for the overview.
+      if (isSpecDoc(rel)) await this.openDoc(rel, rel === this.rel);
+      return;
+    }
     if (this.mode === 'diff') return;
     // task.md feeds the overview; it never pushes itself into view as a doc.
     if (isTask(rel) || /\/handoff\.md$/i.test(rel)) {
@@ -671,9 +745,14 @@ export class Pane {
   private async renderDiff(keep = false): Promise<void> {
     if (!this.item) return;
     const n = ++this.load;
-    const d = await api.diff(this.item);
+    const item = this.item;
+    const d = await api.diff(item, this.diffWant ?? undefined);
     if (n !== this.load || this.mode !== 'diff') return;
     const top = keep ? this.scroll.scrollTop : 0;
+    // Ticks hold only while the file's diff is what I ticked.
+    const viewed = stillViewed(this.viewedOf(item, d.scope), d.files);
+    this.saveViewed(item, d.scope, viewed);
+    const nViewed = Object.keys(viewed).length;
     // Files start collapsed; on a live refresh keep open whichever ones the user expanded.
     const opened = keep ? new Set([...this.content.querySelectorAll<HTMLDetailsElement>('details.dfile[open]')].map((x) => x.dataset.path)) : new Set<string | undefined>();
     const explained = d.files.filter((f) => d.mentions[f.path]?.length);
@@ -687,23 +766,49 @@ export class Pane {
           void this.renderDiff(true);
         },
       });
+    const scope = diffScope(d.base, d.ahead, d.scope);
+    const scopeBtn = (s: DiffScope, text: string, title: string) =>
+      h('button', {
+        class: d.scope === s ? 'active' : '',
+        text,
+        title,
+        'data-scope': s,
+        onclick: () => {
+          this.diffWant = s;
+          void this.renderDiff();
+        },
+      });
+    // The two views only differ when something is uncommitted and the branch has commits of its own.
+    const scopes =
+      d.pending > 0 && d.ahead > 0
+        ? h('span.seg-group', {}, scopeBtn('next', 'next commit', 'Only what isn’t committed yet: what the commit takes'), scopeBtn('branch', 'whole branch', `Everything on the branch vs ${d.base}`))
+        : null;
     const bar = h(
       'div.diff-bar',
       {},
-      h('span', { text: `against ${d.base} · ${d.files.length} file${d.files.length === 1 ? '' : 's'}` }),
+      h('strong.diff-scope', { text: scope.title }),
+      h('span', { text: ` · ${d.files.length} file${d.files.length === 1 ? '' : 's'}` }),
       d.files.length ? h('span.muted', { text: ` · ${explained.length} in the docs, ${loose.length} not` }) : null,
+      d.files.length ? h('span.dviewed-count', { text: ` · ${nViewed} of ${d.files.length} viewed` }) : null,
       h('span.spacer'),
+      scopes,
       layoutBtn('inline', 'inline'),
       layoutBtn('side', 'side by side'),
     );
     const group = (title: string, hint: string, files: DiffFile[], cls: string) =>
       files.length
-        ? [h('div.dgroup', { class: cls }, h('strong', { text: `${title} · ${files.length}` }), h('span.muted.small', { text: hint })), ...files.map((f) => this.renderDiffFile(f, opened.has(f.path), d.mentions[f.path] ?? []))]
+        ? [
+            h('div.dgroup', { class: cls }, h('strong', { text: `${title} · ${files.length}` }), h('span.muted.small', { text: hint })),
+            // A viewed file stays folded, so what's left to look at stands out.
+            ...files.map((f) => this.renderDiffFile(f, opened.has(f.path) && !viewed[f.path], d.mentions[f.path] ?? [], !!viewed[f.path], d.scope)),
+          ]
         : [];
     this.content.replaceChildren(
+      ...(d.pending > 0 ? [this.commitBox(item, d.pending)] : []),
       bar,
+      h('p.diff-scope-detail.muted.small', { text: scope.detail }),
       ...(d.note ? [h('p.muted', { text: d.note })] : []),
-      ...(d.files.length === 0 ? [h('p.empty', { text: 'No changes.' })] : []),
+      ...(d.files.length === 0 ? [h('p.empty', { text: d.ahead > 0 ? 'No changes.' : 'Nothing uncommitted: the working tree matches the last commit.' })] : []),
       ...group('Explained in the docs', 'each file with what the docs say about it, or the test that covers it', explained, 'g-docs'),
       ...group('Not in any doc', 'changes no doc of this work item talks about: worth a look', loose, 'g-loose'),
       h('p.muted.small', { text: 'Click a line number to open it in the editor, 💬 to comment on the line.' }),
@@ -730,7 +835,80 @@ export class Pane {
     );
   }
 
-  private renderDiffFile(f: DiffFile, open: boolean, mentions: Mention[]): HTMLElement {
+  // ---------- proposed commit and viewed files ----------
+
+  private viewedKey(item: string, scope: DiffScope): string {
+    return `cockpit.viewed.${item}.${scope}`;
+  }
+  private viewedOf(item: string, scope: DiffScope): Viewed {
+    try {
+      return JSON.parse(localStorage.getItem(this.viewedKey(item, scope)) ?? '{}') as Viewed;
+    } catch {
+      return {};
+    }
+  }
+  private saveViewed(item: string, scope: DiffScope, v: Viewed): void {
+    localStorage.setItem(this.viewedKey(item, scope), JSON.stringify(v));
+  }
+  private setViewed(f: DiffFile, scope: DiffScope, on: boolean): void {
+    if (!this.item) return;
+    const v = this.viewedOf(this.item, scope);
+    if (on) v[f.path] = fileFingerprint(f);
+    else delete v[f.path];
+    this.saveViewed(this.item, scope, v);
+    void this.renderDiff(true);
+  }
+
+  /**
+   * The proposed commit: a drafted message for all that isn't committed yet. Reviewing (and
+   * ticking files) is up to me; the commit never waits for ticks. One box per work item, kept
+   * across live refreshes so what I type isn't lost.
+   */
+  private commitBox(item: string, files: number): HTMLElement {
+    let c = this.commits.get(item);
+    if (!c) {
+      const msg = h('textarea.commit-msg', { rows: 3, placeholder: 'Commit message', spellcheck: false }) as HTMLTextAreaElement;
+      const info = h('span.muted.small');
+      const head = h('strong');
+      const commitBtn = h('button.primary', { text: 'Commit' });
+      const redraftBtn = h('button', { text: 'Draft again', title: 'Ask Claude for a new message from the current changes' });
+      const el = h('section.commit-box', {}, h('div.row', {}, head, h('span.spacer'), info), msg, h('div.row', {}, h('span.muted.small', { text: 'Review the diff below, then commit. Ticking files is optional.' }), h('span.spacer'), redraftBtn, commitBtn));
+      const box = { el, msg, head, info, edited: false };
+      c = box;
+      msg.addEventListener('input', () => (box.edited = true));
+      const draft = async (redraft: boolean) => {
+        info.textContent = 'Claude is drafting the message…';
+        redraftBtn.setAttribute('disabled', '');
+        const r = await api.commitDraft(item, redraft);
+        redraftBtn.removeAttribute('disabled');
+        if (r.message && (redraft || !box.edited)) {
+          msg.value = r.message;
+          box.edited = false;
+        }
+        info.textContent = r.error ?? (r.stale ? 'The changes moved on since this draft.' : 'Drafted by Claude · edit as you like');
+      };
+      redraftBtn.addEventListener('click', () => void draft(true));
+      commitBtn.addEventListener('click', async () => {
+        commitBtn.setAttribute('disabled', '');
+        const r = await api.commit(item, msg.value);
+        commitBtn.removeAttribute('disabled');
+        if (!r.ok) {
+          info.textContent = r.error ?? 'The commit failed.';
+          return;
+        }
+        this.commits.delete(item);
+        localStorage.removeItem(this.viewedKey(item, 'next'));
+        toast(`Committed ${r.hash}: ${msg.value.split('\n')[0]}`);
+        void this.renderDiff(true);
+      });
+      this.commits.set(item, box);
+      void draft(false);
+    }
+    c.head.textContent = `Proposed commit · ${files} file${files === 1 ? '' : 's'}`;
+    return c.el;
+  }
+
+  private renderDiffFile(f: DiffFile, open: boolean, mentions: Mention[], viewed = false, scope: DiffScope = 'branch'): HTMLElement {
     const adds = f.lines.filter((l) => l.kind === 'add').length;
     const dels = f.lines.filter((l) => l.kind === 'del').length;
     const firstNew = f.lines.find((l) => l.kind === 'add')?.newNo ?? f.lines.find((l) => l.newNo !== null)?.newNo ?? null;
@@ -744,12 +922,17 @@ export class Pane {
       sections.length ? sections.slice(0, 2).join(', ') : '',
       via.length ? `via ${via.map((v) => v.split('/').pop()).join(', ')}` : '',
     ].filter(Boolean);
+    const viewedBox = h('input', { type: 'checkbox', checked: viewed }) as HTMLInputElement;
+    // A click on the tick only ticks: it doesn't fold or unfold the file.
+    viewedBox.addEventListener('click', (e) => e.stopPropagation());
+    viewedBox.addEventListener('change', () => this.setViewed(f, scope, viewedBox.checked));
     const head = h(
       'summary',
       {},
       h(
         'div.drow',
         {},
+        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, viewedBox, ' viewed'),
         h('span.dpath', { text: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path }),
         docs.length ? h('span.ddocs', {}, docs.map((x) => h('span.tag.doc', { text: x }))) : null,
         h('span.dstat', {}, h('span.add', { text: `+${adds}` }), ' ', h('span.del', { text: `−${dels}` })),
@@ -776,7 +959,7 @@ export class Pane {
     if (f.binary) rows = [h('tr', {}, h('td.code.k-hunk', { colspan: 4, text: 'binary or large file' }))];
     else if (this.diffLayout === 'side') rows = sideBySide(f.lines).map(([a, b]) => h('tr', {}, num(a, 'old'), code(a), num(b, 'new'), code(b)));
     else rows = f.lines.map((l) => h('tr', {}, num(l, 'old'), num(l, 'new'), code(l)));
-    const det = h('details.dfile', { 'data-path': f.path }, head, this.renderMentions(mentions), h('table.diff', { class: this.diffLayout }, h('tbody', {}, rows)));
+    const det = h('details.dfile', { 'data-path': f.path, class: viewed ? 'viewed' : '' }, head, this.renderMentions(mentions), h('table.diff', { class: this.diffLayout }, h('tbody', {}, rows)));
     det.open = open;
     return det;
   }

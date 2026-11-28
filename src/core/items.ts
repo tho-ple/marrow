@@ -86,3 +86,32 @@ export function buildDetail(live: StatusFile[], closed: StatusFile[], taskMd: st
   steps.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   return { steps, log: parseTask(taskMd).log };
 }
+
+// ---------- one active work item per repo and branch (WIP-1) ----------
+
+/**
+ * Work items on the same branch write their specs against the same code: run two at once and
+ * the second one's spec goes stale when the first lands. So each (repo, branch) has one
+ * active item; the rest wait in the backlog. A worktree is its own folder, so its own slot.
+ */
+export type ItemStatus = 'active' | 'backlog';
+
+/** `state: backlog` in task.md; anything else (or nothing, for older items) is active. */
+export const itemStatus = (front: Partial<Record<string, string>>): ItemStatus => (front.state === 'backlog' ? 'backlog' : 'active');
+
+export const slotOf = (repo: string, branch: string) => `${repo.toLowerCase()}|${branch || ''}`;
+
+export interface SlotItem {
+  id: string;
+  slot: string;
+  status: ItemStatus;
+  phase: string;
+}
+
+/** Items that hold the slot: active and not done. */
+export const holdsSlot = (i: Pick<SlotItem, 'status' | 'phase'>) => i.status === 'active' && i.phase !== DONE;
+
+/** The other items holding the same slot as `id`. */
+export function slotHolders(items: SlotItem[], id: string, slot: string): string[] {
+  return items.filter((i) => i.id !== id && i.slot === slot && holdsSlot(i)).map((i) => i.id);
+}

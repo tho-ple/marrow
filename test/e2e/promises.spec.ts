@@ -30,7 +30,7 @@ test('a big archive does not slow the board: ready in under a second, watching o
   });
   const { page, app } = c;
   const started = Date.now();
-  await expect(page.locator('.card')).toHaveCount(20);
+  await expect(page.locator('.item')).toHaveCount(20);
   const boardMs = Date.now() - started;
   console.log(`board ready ${boardMs} ms after the window opened; app start to board: ${Date.now() - t0} ms`);
   expect(boardMs).toBeLessThan(1000);
@@ -54,6 +54,7 @@ test('no request leaves the PC: every screen with a recording proxy sees nothing
         {
           key: 'K-1',
           repo: 'shop',
+          phase: 'build',
           docs: {
             'spec.md': '# Spec\n\n[web link](https://example.com)\n\n![remote image](https://example.com/x.png)\n\n```mermaid\ngraph TD; A-->B\n```\n',
           },
@@ -62,7 +63,7 @@ test('no request leaves the PC: every screen with a recording proxy sees nothing
     });
     const { page } = c;
     await card(page, 'K-1').locator('button[title="Docs"]').click();
-    await page.click('.doc-chip:has-text("spec")');
+    await page.click('.ov-docs .doc-link:has-text("spec")');
     await expect(page.locator('.pane-content pre.mermaid svg')).toHaveCount(1);
     await page.click('.pane-diff');
     await expect(page.locator('.diff-bar, .pane-content .muted').first()).toBeVisible();

@@ -16,7 +16,13 @@ export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; 
   };
   const wrap = h(
     'div.modal-back',
-    { onmousedown: (e: MouseEvent) => e.target === wrap && close() },
+    {
+      // `e.target === wrap && close()` once returned false here, which cancelled every mousedown
+      // in the dialog: clicking a field never focused it. h() now ignores return values too.
+      onmousedown: (e: MouseEvent) => {
+        if (e.target === wrap) close();
+      },
+    },
     h('div.modal', { class: opts.wide ? 'wide' : '', role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', { text: title }), h('button.x', { title: 'Close (Esc)', onclick: close }, '×')), body),
   );
   root.append(wrap);

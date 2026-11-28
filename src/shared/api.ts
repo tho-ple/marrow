@@ -1,5 +1,6 @@
 import type { Lane } from '../core/board';
 import type { DiffFile } from '../core/diff';
+import type { DocSize } from '../core/docsPane';
 import type { Detail } from '../core/items';
 import type { Heading } from '../core/render';
 import type { ArchiveView, BoardView } from '../core/store';
@@ -25,6 +26,7 @@ export interface OpenClaude {
   args?: string[];
   /** First prompt; long or multi-line prompts are pasted once Claude is ready. */
   prompt?: string;
+  /** Work item to join; left out: the folder's active one (WIP-1); null: none. */
   item?: string | null;
   phase?: string | null;
   title?: string;
@@ -46,6 +48,8 @@ export interface OpenedDoc {
   changedLines: number[];
   /** True when I had read an older version (so highlights mean something). */
   hadRead: boolean;
+  /** Lines and approx. tokens, with the budget for spec.md / testplan.md (COCKPIT-3). */
+  size: DocSize;
 }
 
 export interface ProjectFolder {
@@ -97,8 +101,25 @@ export interface DiffView {
   files: DiffFile[];
   note: string | null;
   base: string;
+  /** Commits on the branch that the base doesn't have; 0 means: only uncommitted changes. */
+  ahead: number;
   /** Changed file → where the work item's docs talk about it. */
   mentions: Record<string, Mention[]>;
+  /** 'next': only what isn't committed yet (what a commit would take); 'branch': everything vs base. */
+  scope: DiffScope;
+  /** Files not committed yet (without .work/): what the proposed commit holds. */
+  pending: number;
+}
+
+export type DiffScope = 'next' | 'branch';
+
+/** The proposed commit's drafted message, for the changes it was drafted from. */
+export interface CommitDraft {
+  message: string | null;
+  /** The changes moved on since the draft: it may no longer fit. */
+  stale: boolean;
+  /** Why there is no message (claude not reachable, nothing to commit…). */
+  error?: string;
 }
 
 export interface DetailView extends Detail {
@@ -126,6 +147,8 @@ export type MainEvent =
   | { kind: 'doc'; item: string; rel: string }
   | { kind: 'diff-changed'; item: string }
   | { kind: 'step-ended'; item: string; session: string; phase: string | null; name: string }
+  /** A step ended with code not committed: a commit is proposed for review. */
+  | { kind: 'commit-proposed'; item: string; files: number }
   | { kind: 'toast'; text: string }
   | { kind: 'limits'; view: LimitsView };
 
@@ -157,17 +180,22 @@ export interface CockpitApi {
   moveTo(item: string, phase: string, note?: string): Promise<boolean>;
   switchTrack(item: string, track: string, note?: string): Promise<boolean>;
   moveCard(card: string, lane: Lane): Promise<void>;
+  /** WIP-1: make it the active item on its branch; `parkOthers` sends the ones in the way to the backlog. */
+  activate(item: string, parkOthers?: boolean): Promise<{ ok: boolean; blockers: string[] }>;
+  park(item: string): Promise<boolean>;
+  activeItemIn(folder: string): Promise<string | null>;
   attach(session: string, item: string): Promise<void>;
   detach(session: string): Promise<void>;
   rename(session: string, name: string): Promise<void>;
   archive(item: string): Promise<boolean>;
+  cancel(item: string, note?: string): Promise<boolean>;
   restore(item: string): Promise<void>;
   archiveView(): Promise<ArchiveView>;
   detail(item: string): Promise<DetailView | null>;
   continueItem(item: string): Promise<TabInfo | null>;
   previewIntake(repo: string, text: string, title: string): Promise<IntakePreview | null>;
   suggestTrack(text: string): Promise<string | null>;
-  intake(o: { text: string; title: string; repo: string; track: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
+  intake(o: { text: string; title: string; repo: string; track: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string; status?: 'active' | 'backlog' }>;
   scanExisting(): Promise<ExistingItem[]>;
   addExisting(e: ExistingItem): Promise<void>;
   openWorkflow(): Promise<void>;
@@ -180,7 +208,11 @@ export interface CockpitApi {
   readDoc(item: string, rel: string): Promise<OpenedDoc | null>;
   markRead(item: string, rel: string): Promise<void>;
   why(item: string, rel: string, line: string, section: string | null): Promise<WhyAnswer | null>;
-  diff(item: string): Promise<DiffView>;
+  diff(item: string, scope?: DiffScope): Promise<DiffView>;
+  /** The drafted message; `redraft` asks Claude again even if the draft still fits. */
+  commitDraft(item: string, redraft?: boolean): Promise<CommitDraft>;
+  /** Commits all that isn't committed yet in the work item's repo (.work/ stays out). */
+  commit(item: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }>;
   overview(item: string): Promise<OverviewView | null>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
   openInEditor(item: string, rel: string, line: number | null): Promise<void>;

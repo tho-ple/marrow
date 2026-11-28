@@ -18,7 +18,7 @@ export interface DocGroup {
 export const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'coverage']);
 
 /** Order of the workflow files inside a ticket folder (spec §5). Others follow alphabetically. */
-const WORKFLOW_ORDER = ['ticket', 'task', 'spec', 'testplan', 'slices', 'debrief', 'review', 'handoff'];
+const WORKFLOW_ORDER = ['ticket', 'task', 'reproduce', 'spec', 'testplan', 'slices', 'validate', 'debrief', 'pr', 'review', 'handoff'];
 
 const TICKET_FILE = /^\.work\/([^/]+)\/(.+\.md)$/i;
 const naturally = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });

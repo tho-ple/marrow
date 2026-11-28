@@ -20,7 +20,10 @@ export function h<K extends keyof HTMLElementTagNameMap>(spec: K | `${K}.${strin
   if (classes.length) el.className = classes.join(' ');
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;
-    if (typeof v === 'function') (el as any)[k] = v;
+    // addEventListener, not el.onclick = …: a property handler that returns false cancels the
+    // event, so a terse `(e) => cond && act()` would silently block focus, clicks and typing.
+    if (typeof v === 'function' && k.startsWith('on')) el.addEventListener(k.slice(2), v as EventListener);
+    else if (typeof v === 'function') (el as any)[k] = v;
     else if (k === 'class') el.className = [el.className, String(v)].filter(Boolean).join(' ');
     else if (k === 'text') el.textContent = String(v);
     else if (v === true) el.setAttribute(k, '');

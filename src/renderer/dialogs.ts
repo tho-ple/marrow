@@ -1,31 +1,50 @@
+import type { ItemView } from '../core/store';
 import type { ExistingItem, ProjectFolder } from '../shared/api';
 import { actions } from './actions';
 import { api, dot, h, relTime } from './dom';
+import { ensureActive } from './board';
 import { state } from './state';
-import { modal, toast } from './ui';
+import { confirmBox, modal, toast } from './ui';
 
 // ---------- folder picker (TERM-1, TERM-2) ----------
 
 export function folderPicker(kind: 'claude' | 'shell'): void {
   const filter = h('input', { type: 'text', placeholder: 'Filter folders…', autofocus: true });
   const list = h('ul.pick-list');
-  const prompt = kind === 'claude' ? h('textarea', { rows: 3, placeholder: 'First prompt (optional)' }) : null;
   let folders: ProjectFolder[] = [];
   let selected = 0;
+  // WIP-1: a new session joins the folder's active work item, unless I untick it.
+  const join = h('input', { type: 'checkbox', checked: true });
+  const joinText = h('span');
+  const joinRow = h('label.check.join', {}, join, ' ', joinText);
+  const norm = (p: string) => p.toLowerCase().replace(/[\\/]+$/, '');
+  const activeIn = (f: ProjectFolder | undefined) =>
+    f ? state.board.items.find((i) => i.status === 'active' && i.phase !== 'done' && norm(i.repo) === norm(f.path)) : undefined;
   const open = async (f: ProjectFolder | undefined) => {
     if (!f) return;
     close();
-    if (kind === 'claude') actions.opened(await api.openClaude({ cwd: f.path, prompt: prompt?.value || undefined }));
+    const item = activeIn(f);
+    if (kind === 'claude') actions.opened(await api.openClaude({ cwd: f.path, item: item && join.checked ? item.id : null }));
     else actions.opened(await api.openShell(f.path));
   };
   const render = () => {
     list.replaceChildren(
-      ...folders.map((f, i) =>
-        h('li', { class: i === selected ? 'sel' : '', onclick: () => void open(f), title: f.path }, h('span', { text: f.name }), h('span.muted', { text: f.path })),
-      ),
+      ...folders.map((f, i) => {
+        const item = kind === 'claude' ? activeIn(f) : undefined;
+        return h(
+          'li',
+          { class: i === selected ? 'sel' : '', onclick: () => void open(f), title: f.path },
+          h('span', { text: f.name }),
+          item ? h('span.tag', { text: item.key, title: `Active work item: ${item.title}` }) : null,
+          h('span.muted', { text: f.path }),
+        );
+      }),
     );
     if (folders.length === 0) list.append(h('li.muted', { text: 'No folder matches.' }));
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+    const item = kind === 'claude' ? activeIn(folders[selected]) : undefined;
+    joinRow.classList.toggle('hidden', !item);
+    if (item) joinText.textContent = `join ${item.key} “${item.title}” (the folder’s active work item)`;
   };
   const load = async () => {
     folders = await api.projects(filter.value);
@@ -49,10 +68,10 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
     {},
     filter,
     list,
-    prompt ? h('label', {}, 'First prompt', prompt) : null,
+    joinRow,
     h('div.actions', {}, h('span.muted.small', { text: 'Enter opens the selected folder.' }), h('span.spacer'), h('button.primary', { text: kind === 'claude' ? 'Open Claude' : 'Open shell', onclick: () => void open(folders[selected]) })),
   );
-  const close = modal(kind === 'claude' ? 'New Claude tab' : 'New shell tab', body);
+  const close = modal(kind === 'claude' ? 'New session' : 'New shell tab', body);
   void load();
 }
 
@@ -83,15 +102,28 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
   const keyLine = h('div.preview.muted', { text: 'Choose a repo.' });
   const repoFilter = h('input', { type: 'text', placeholder: 'Filter repos…' });
   const repoList = h('ul.pick-list.short');
-  const track = h('select');
-  const suggest = h('button', { text: 'Ask Claude', title: 'Claude suggests a track (runs claude -p)' });
+  // Tracks as buttons, not a dropdown: all choices visible, one click.
+  const track = { value: state.board.tracks[0]?.id ?? '' };
+  const trackBtns = h('div.track-choice', { role: 'radiogroup', 'aria-label': 'Track' });
+  const pickTrack = (id: string) => {
+    track.value = id;
+    for (const b of trackBtns.children) {
+      const on = (b as HTMLElement).dataset.track === id;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', String(on));
+    }
+  };
+  const suggest = h('button.link', { text: 'Ask Claude', title: 'Claude suggests a track (runs claude -p)' });
   const suggestion = h('span.muted.small');
   const gitignore = h('input', { type: 'checkbox', checked: true });
   const error = h('p.error.hidden');
   let repo: ProjectFolder | null = null;
   let repos: ProjectFolder[] = [];
 
-  for (const t of state.board.tracks) track.append(h('option', { value: t.id, text: t.id }));
+  for (const t of state.board.tracks) {
+    trackBtns.append(h('button.track-btn', { type: 'button', role: 'radio', 'data-track': t.id, text: t.id, title: t.phases.join(' → '), onclick: () => pickTrack(t.id) }));
+  }
+  pickTrack(track.value);
 
   let t: number | undefined;
   const preview = () => {
@@ -139,7 +171,7 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
     const s = await api.suggestTrack(`${title.value}\n${text.value}`);
     suggest.removeAttribute('disabled');
     suggestion.textContent = s ? `Claude suggests: ${s}` : 'No suggestion.';
-    if (s) track.value = s;
+    if (s) pickTrack(s);
   });
 
   const create = async (andStart: boolean) => {
@@ -157,18 +189,23 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
     }
     close();
     if (!andStart) {
-      toast(`${r.key} created.`);
+      toast(r.status === 'backlog' ? `${r.key} created in the backlog: another work item is active on this branch.` : `${r.key} created.`);
       return;
     }
     // The phase skill reads ticket.md; a phase without a skill starts with the text itself.
     await actions.refreshBoard();
-    const card = state.board.cards.find((c) => c.id === r.item);
+    const card = state.board.items.find((c) => c.id === r.item);
+    if (card && !(await ensureActive(card))) {
+      toast(`${r.key} waits in the backlog.`);
+      return;
+    }
     const prompt = card?.next?.kind === 'skill' ? undefined : text.value.trim() || undefined;
     actions.opened(await api.startStep(r.item, prompt));
   };
 
   paneNew.append(
-    h('div.row', {}, h('label.grow', {}, 'Repo', repoFilter, repoList), h('label', {}, 'Track', track, h('div.row', {}, suggest, suggestion))),
+    h('label', {}, 'Repo', repoFilter, repoList),
+    h('div.field', {}, h('span.field-label', { text: 'Track' }), h('div.row', {}, trackBtns, suggest, suggestion)),
     h('label', {}, 'Prompt or ticket', text),
     h('label', {}, 'Title', title),
     keyLine,
@@ -220,7 +257,7 @@ export const existingDialog = () => intakeDialog('existing');
 export async function detailDialog(item: string): Promise<void> {
   const d = await api.detail(item);
   if (!d) return;
-  const card = state.board.cards.find((c) => c.id === item);
+  const card = state.board.items.find((c) => c.id === item);
   const tracks = state.board.tracks;
   const phases = tracks.find((t) => t.id === d.front.track)?.phases ?? [];
 
@@ -278,6 +315,7 @@ export async function detailDialog(item: string): Promise<void> {
       h('span.spacer'),
       h('button', { text: 'Docs', onclick: () => (close(), actions.openDocsTab(item)) }),
       card?.canArchive ? h('button.primary', { text: 'Archive', onclick: async () => (await api.archive(item), close()) }) : null,
+      card && !card.canArchive ? h('button.danger', { text: 'Cancel work item', onclick: async () => (await cancelCard(card)) && close() }) : null,
     ),
     h('h3', { text: 'Steps' }),
     steps,
@@ -287,6 +325,17 @@ export async function detailDialog(item: string): Promise<void> {
     log,
   );
   const close = modal(`${d.front.key} · ${d.front.title}`, body, { wide: true });
+}
+
+// ---------- cancel ----------
+
+/** Cancel skips the workflow: any phase, one confirm, logged, restorable from the archive. */
+export async function cancelCard(card: Pick<ItemView, 'id' | 'key' | 'title' | 'sessions'>): Promise<boolean> {
+  const running = card.sessions.length ? ` Its ${card.sessions.length} running session${card.sessions.length === 1 ? '' : 's'} stay open as ad-hoc cards.` : '';
+  const ok = await confirmBox('Cancel work item', `Cancel ${card.key} “${card.title}”? It leaves the board; you can restore it from the archive.${running}`, 'Cancel work item');
+  if (!ok || !(await api.cancel(card.id))) return false;
+  toast(`${card.key} cancelled. Open the archive to restore it.`);
+  return true;
 }
 
 // ---------- archive (ATT-7) ----------

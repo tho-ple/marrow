@@ -3,17 +3,20 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseDiff, untrackedFile, type DiffFile } from './diff';
 
-function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+function git(cwd: string, args: string[], input?: string): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) =>
+    const child = execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) =>
       resolve({ ok: !error, out: String(stdout), err: String(stderr) }),
     );
+    if (input !== undefined) child.stdin?.end(input);
   });
 }
 
 export interface RepoDiff {
   files: DiffFile[];
   note: string | null;
+  /** Commits on HEAD that the base doesn't have. 0: the diff is only what isn't committed yet. */
+  ahead: number;
 }
 
 const MAX_UNTRACKED = 200_000;
@@ -21,13 +24,15 @@ const MAX_UNTRACKED = 200_000;
 /** Branch vs base (WS-2): committed and uncommitted changes, plus untracked files. */
 export async function repoDiff(repo: string, base: string): Promise<RepoDiff> {
   const inside = await git(repo, ['rev-parse', '--is-inside-work-tree']);
-  if (!inside.ok) return { files: [], note: 'Not a git repository.' };
+  if (!inside.ok) return { files: [], note: 'Not a git repository.', ahead: 0 };
   let note: string | null = null;
   let files: DiffFile[] = [];
+  let ahead = 0;
   const hasBase = (await git(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`])).ok;
   if (hasBase) {
     const d = await git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', base, '--']);
     files = parseDiff(d.out);
+    ahead = await branchAhead(repo, base);
   } else {
     note = `Base "${base}" has no commit yet: showing new files only.`;
   }
@@ -42,7 +47,53 @@ export async function repoDiff(repo: string, base: string): Promise<RepoDiff> {
     }
     files.push(untrackedFile(rel, content));
   }
-  return { files, note };
+  return { files, note, ahead };
+}
+
+/** Commits on HEAD that the base doesn't have (0 when the base is unknown). */
+export async function branchAhead(repo: string, base: string): Promise<number> {
+  const n = await git(repo, ['rev-list', '--count', `${base}..HEAD`]);
+  return n.ok ? Number(n.out.trim()) || 0 : 0;
+}
+
+/** Cockpit's own work item files are never part of a commit it makes. */
+const NOT_WORK = ':(exclude).work';
+
+/**
+ * What the next commit would contain, as text: the diff against HEAD plus the new files' names.
+ * Its hash tells whether a drafted message still matches the changes.
+ */
+export async function pendingChanges(repo: string): Promise<{ files: string[]; stat: string; diff: string }> {
+  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', NOT_WORK]);
+  // -z: "XY path\0", a rename carries its old path as one more \0 field.
+  const files: string[] = [];
+  const parts = status.out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.length < 4) continue;
+    files.push(p.slice(3));
+    if (p[0] === 'R' || p[0] === 'C') i++;
+  }
+  const [stat, diff] = await Promise.all([
+    git(repo, ['diff', '--no-color', '--no-ext-diff', '--stat', 'HEAD', '--', '.', NOT_WORK]),
+    git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', 'HEAD', '--', '.', NOT_WORK]),
+  ]);
+  return { files, stat: stat.out, diff: diff.out };
+}
+
+/** Commits everything that isn't committed yet (new files too, .work/ never). */
+export async function commitAll(repo: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }> {
+  if (!message.trim()) return { ok: false, error: 'The commit message is empty.' };
+  // Exactly the pending files. An exclude pathspec for .work/ makes `git add` fail when .gitignore
+  // already ignores it, and the list goes on stdin so its length doesn't matter.
+  const { files } = await pendingChanges(repo);
+  if (files.length === 0) return { ok: false, error: 'Nothing to commit.' };
+  const add = await git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], files.join('\0'));
+  if (!add.ok) return { ok: false, error: add.err.trim() || 'git add failed.' };
+  const c = await git(repo, ['commit', '-q', '-F', '-', '--cleanup=strip'], message);
+  if (!c.ok) return { ok: false, error: (c.err || c.out).trim() || 'git commit failed.' };
+  const h = await git(repo, ['rev-parse', '--short', 'HEAD']);
+  return { ok: true, hash: h.out.trim() };
 }
 
 export async function currentBranch(repo: string): Promise<string | null> {

@@ -48,9 +48,10 @@ export function renderUsagePill(): void {
     pill.title = 'Claude usage';
     return;
   }
-  const part = (label: string, w: LimitWindow | null, len: number) =>
-    w ? h('span.pill-part', {}, h('span.muted', { text: label }), meter(w, len, 'mini'), h('span', { class: `pct l-${level(w.pct)}`, text: `${Math.round(w.pct)}%` })) : null;
-  pill.replaceChildren(...[part('5h', five, FIVE_HOURS), part('wk', week, WEEK)].filter((x): x is HTMLSpanElement => !!x));
+  // No labels: the color tells how close it is; the tooltip and a click give the details.
+  const part = (w: LimitWindow | null, len: number) =>
+    w ? h('span.pill-part', {}, meter(w, len, 'mini'), h('span', { class: `pct l-${level(w.pct)}`, text: `${Math.round(w.pct)}%` })) : null;
+  pill.replaceChildren(...[part(five, FIVE_HOURS), part(week, WEEK)].filter((x): x is HTMLSpanElement => !!x));
   pill.title = [
     five ? `5-hour limit: ${Math.round(five.pct)}% used${five.resetsAt ? `, resets in ${untilText(five.resetsAt)}` : ''}` : null,
     week ? `Weekly limit: ${Math.round(week.pct)}% used${week.resetsAt ? `, resets ${resetAt(week.resetsAt)}` : ''}` : null,

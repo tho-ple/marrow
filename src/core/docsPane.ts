@@ -76,3 +76,37 @@ export function changedBlocks(blocks: Array<[number, number]>, changed: Set<numb
 export type ReadState = Record<string, string>;
 
 export const isChangedSinceRead = (state: ReadState, file: string, content: string) => state[file] !== content;
+
+/**
+ * While the spec is being written the pane shows spec.md and nothing else; once the spec
+ * phase is done it shows the overview (and the diff), and docs open from there.
+ */
+export const isSpecPhase = (phase: string | null | undefined) => (phase ?? '').trim().toLowerCase() === 'spec';
+
+export const isSpecDoc = (rel: string) => /(^|\/)spec\.md$/i.test(rel);
+
+/**
+ * Length budget for the docs an agent writes and later re-reads (COCKPIT-3): every extra
+ * line of spec.md or testplan.md is paid again in each later phase and session.
+ * Tokens are approximated as characters / 4, which is close enough for a warning.
+ */
+export const DOC_BUDGETS: Record<string, number> = { 'spec.md': 2500, 'testplan.md': 2000 };
+
+export interface DocSize {
+  lines: number;
+  tokens: number;
+  /** Token budget for this doc, or null when it has none. */
+  budget: number | null;
+  over: boolean;
+}
+
+export const approxTokens = (text: string) => Math.ceil(text.replace(/\r\n/g, '\n').length / 4);
+
+export function docSize(rel: string, text: string): DocSize {
+  const src = text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  const lines = src ? src.split('\n').length : 0;
+  const tokens = approxTokens(src);
+  const name = (rel.split('/').pop() ?? '').toLowerCase();
+  const budget = DOC_BUDGETS[name] ?? null;
+  return { lines, tokens, budget, over: budget !== null && tokens > budget };
+}

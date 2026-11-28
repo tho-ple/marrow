@@ -82,3 +82,13 @@ export function sideBySide(lines: DiffLine[]): Array<[DiffLine | null, DiffLine 
   flush();
   return rows;
 }
+
+/** What the diff covers, in words: the base is the work item's, `ahead` its commits not on the base. */
+export function diffScope(base: string, ahead: number, scope: 'next' | 'branch' = 'branch'): { title: string; detail: string } {
+  if (scope === 'next') {
+    const done = ahead > 0 ? ` · ${ahead} commit${ahead === 1 ? '' : 's'} on the branch already` : '';
+    return { title: 'Next commit', detail: `what isn't committed yet, against the last commit${done}` };
+  }
+  if (ahead <= 0) return { title: 'Uncommitted changes', detail: `working tree vs the last commit on ${base} · committed work isn't shown` };
+  return { title: `Branch vs ${base}`, detail: `${ahead} commit${ahead === 1 ? '' : 's'} not on ${base}, plus uncommitted changes` };
+}

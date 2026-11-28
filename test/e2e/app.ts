@@ -98,11 +98,17 @@ export async function openClaudeTab(page: Page, folder: string, prompt?: string)
   await page.click('#new-claude');
   await page.fill('.picker input[type=text]', folder);
   await page.waitForSelector(`.pick-list li[title$="${folder}"]`);
-  if (prompt) await page.fill('.picker textarea', prompt);
   await page.click('.picker button.primary');
   await page.waitForFunction((n) => (window as any).__cockpit.state.order.length > n, before.length);
   const tab = (await tabIds(page)).find((t) => !before.includes(t))!;
   await waitForText(page, tab, 'stub claude');
+  // A session starts without a prompt; a test that needs one types it, as I would.
+  if (prompt) {
+    await page.locator(`.term[data-tab="${tab}"] .xterm`).click();
+    await page.keyboard.type(prompt);
+    await page.keyboard.press('Enter');
+    await waitForText(page, tab, `stub got: ${prompt}`);
+  }
   return tab;
 }
 
@@ -110,6 +116,12 @@ export async function waitForText(page: Page, tab: string, text: string, timeout
   await page.waitForFunction(([t, s]) => ((window as any).__cockpit.termText(t) as string).includes(s), [tab, text] as const, { timeout });
 }
 
+/** A work item in the sidebar next to the board. */
 export function card(page: Page, key: string) {
+  return page.locator(`.item[data-key="${key}"]`);
+}
+
+/** The session cards on the board that belong to a work item ('' for none). */
+export function sessionCards(page: Page, key: string) {
   return page.locator(`.card[data-key="${key}"]`);
 }

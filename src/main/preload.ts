@@ -9,11 +9,11 @@ const call =
 const invokeNames = [
   'board', 'settings', 'setSettings', 'projects', 'limits', 'usage',
   'openClaude', 'openShell', 'isRunning', 'closeTab', 'sendPrompt', 'resume', 'tabs',
-  'startStep', 'runTool', 'phaseDone', 'moveTo', 'switchTrack', 'moveCard', 'attach', 'detach', 'rename',
-  'archive', 'restore', 'archiveView', 'detail', 'continueItem', 'previewIntake', 'suggestTrack',
+  'startStep', 'runTool', 'phaseDone', 'moveTo', 'switchTrack', 'moveCard', 'activate', 'park', 'activeItemIn', 'attach', 'detach', 'rename',
+  'archive', 'cancel', 'restore', 'archiveView', 'detail', 'continueItem', 'previewIntake', 'suggestTrack',
   'intake', 'scanExisting', 'addExisting', 'openWorkflow', 'logNote', 'clipboardRead', 'clipboardWrite',
   'paneDocs', 'readDoc', 'markRead', 'why', 'diff', 'openExternal', 'showFile',
-  'overview', 'resolveRefs', 'openInEditor', 'editorName',
+  'overview', 'resolveRefs', 'openInEditor', 'editorName', 'commitDraft', 'commit',
 ] as const;
 
 const api: Record<string, unknown> = Object.fromEntries(invokeNames.map((n) => [n, call(n)]));

@@ -159,8 +159,9 @@ tracks:
       - { id: testplan, skill: /testplan }
       - { id: slice }
       - { id: build,    skill: /build }
+      - { id: validate, skill: /validate }
       - { id: debrief,  skill: /debrief }
-      - { id: pr,       review: true }
+      - { id: pr,       skill: /open-pr, review: true }
       - { id: review,   skill: /review, review: true }
       - { id: solution, tool: /write-solution, review: true }
   improvement:
@@ -168,16 +169,18 @@ tracks:
       - { id: spec,     skill: /spec }
       - { id: testplan, skill: /testplan }
       - { id: build,    skill: /build }
+      - { id: validate, skill: /validate }
       - { id: debrief,  skill: /debrief }
-      - { id: pr,       review: true }
+      - { id: pr,       skill: /open-pr, review: true }
       - { id: review,   skill: /review, review: true }
   bug:
     phases:
-      - { id: reproduce }
+      - { id: reproduce, skill: /reproduce }
       - { id: testplan, skill: /testplan }
       - { id: build,    skill: /build }
+      - { id: validate, skill: /validate }
       - { id: debrief,  skill: /debrief }
-      - { id: pr,       review: true }
+      - { id: pr,       skill: /open-pr, review: true }
       - { id: review,   skill: /review, review: true }
   visual:
     phases:

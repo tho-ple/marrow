@@ -4,6 +4,7 @@
 //   /write KEY FILE TEXT  writes .work/KEY/FILE with TEXT
 //   /ask                  Notification (needs input)
 //   -p PROMPT             prints "bug" and exits (track suggestion)
+//   -p, prompt on stdin   a fenced commit message when asked for one (commit draft), else "bug"
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +12,14 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '-p') {
-  process.stdout.write('bug\n');
+  if (args.length === 1) {
+    // Prompt on stdin (the commit draft): answer like Claude might, fenced, so the cleanup is exercised.
+    let input = '';
+    process.stdin.setEncoding('utf8');
+    for await (const d of process.stdin) input += d;
+    if (process.env.COCKPIT_STUB_LOG) appendFileSync(process.env.COCKPIT_STUB_LOG, JSON.stringify({ session: 'print', prompt: input, cwd: process.cwd(), ticket: null, phase: null }) + '\n');
+    process.stdout.write(/commit message/i.test(input) ? '```\nAdd the export button\n\nOrders can be downloaded as CSV.\n```\n' : 'bug\n');
+  } else process.stdout.write('bug\n');
   process.exit(0);
 }
 const resumeAt = args.indexOf('--resume');

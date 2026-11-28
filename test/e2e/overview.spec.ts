@@ -29,7 +29,7 @@ test('a new work item starts from a prompt or from nothing, and Create and start
   await page.click('.intake button:text-is("Create")');
   await expect(card(page, 'SHOP-2')).toHaveCount(1);
   await expect(card(page, 'SHOP-2').locator('.title')).toHaveText('Tidy up');
-  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/8');
+  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/9');
 });
 
 test('the overview shows where the work item is, and code in docs and the diff opens in the editor in one click', async () => {
@@ -71,13 +71,14 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect(page.locator('.ov-now .tag.wait')).toHaveCount(1);
   await expect(page.locator('.ov-phase.st-done[data-phase="spec"]')).toHaveCount(1);
   await expect(page.locator('.ov-phase.st-current[data-phase="build"]')).toHaveCount(1);
-  await expect(page.locator('.doc-chip', { hasText: 'task' })).toHaveCount(0);
+  await expect(page.locator('.ov-docs .doc-link', { hasText: 'task' })).toHaveCount(0);
 
-  await page.click('.doc-chip:has-text("debrief")');
+  await page.click('.ov-docs .doc-link:has-text("debrief")');
   await page.click('a.coderef:has-text("src/export.ts › exportCsv")');
   await expect.poll(() => editorCalls(calls)).toEqual([{ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 1 }]);
 
   await page.click('.pane-diff');
+  await expect(page.locator('.diff-bar .diff-scope')).toHaveText('Next commit');
   await expect(page.locator('.dgroup.g-docs')).toContainText('· 2');
   await expect(page.locator('.dgroup.g-loose')).toContainText('· 1');
   const exp = page.locator('details.dfile[data-path="src/export.ts"]');
@@ -88,5 +89,38 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await exp.locator('td.ln[data-line="2"]').last().click();
   await expect.poll(() => editorCalls(calls).at(-1)).toEqual({ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 2 });
   await exp.locator('.dm-where').first().click();
-  await expect(page.locator('.doc-chip.active')).toHaveText('debrief');
+  await expect(page.locator('.pane-content .path')).toContainText('debrief.md');
+});
+
+test('the new work item dialog: clicked fields take the typing and the paste, and the track is a row of buttons', async () => {
+  c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
+  const { page } = c;
+  await page.click('#new-item');
+  // The repo filter has focus first; clicking the prompt must move the typing there.
+  await page.click('textarea.intake-text');
+  await page.keyboard.type('Line one');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Line two');
+  await c.app.evaluate(({ clipboard }) => clipboard.writeText(' and pasted'));
+  await page.keyboard.press('Control+V');
+  await expect(page.locator('textarea.intake-text')).toHaveValue('Line one\nLine two and pasted');
+  await expect(page.locator('.intake input[placeholder^="Filter"]')).toHaveValue('');
+  await page.click('.intake input[placeholder^="Title"]');
+  await page.keyboard.type('Typed title');
+  await expect(page.locator('.intake input[placeholder^="Title"]')).toHaveValue('Typed title');
+
+  // Tracks: every one visible as a button, the first chosen, one click to change.
+  const tracks = page.locator('.intake .track-choice .track-btn');
+  await expect(tracks).toHaveText(['feature', 'improvement', 'bug', 'visual']);
+  await expect(page.locator('.intake select')).toHaveCount(0);
+  await expect(tracks.filter({ hasText: 'feature' })).toHaveClass(/active/);
+  await tracks.filter({ hasText: 'bug' }).click();
+  await expect(tracks.filter({ hasText: 'bug' })).toHaveAttribute('aria-checked', 'true');
+  await expect(tracks.filter({ hasText: 'feature' })).not.toHaveClass(/active/);
+
+  await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
+  await expect(page.locator('.intake .preview')).toContainText('SHOP-1');
+  await page.click('.intake button:text-is("Create")');
+  await expect(card(page, 'SHOP-1').locator('.card-meta')).toContainText('bug');
+  await expect(card(page, 'SHOP-1').locator('.phase')).toHaveText('reproduce');
 });
