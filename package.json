@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "node build.mjs && electron .",
+    "bundle": "node build.mjs && node dist/cockpit-bundle.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node build.mjs && playwright test",

@@ -4,3 +4,5 @@ dist/
 .work/
 test-results/
 playwright-report/
+# COCKPIT-3: the onboarding zip `npm run bundle` writes
+cockpit-*.zip

@@ -13,6 +13,8 @@ await Promise.all([
   build({ ...node, sourcemap: false, entryPoints: ['src/hook/hook.ts'], outfile: 'dist/cockpit-hook.js' }),
   // The skills' deterministic steps (src/cli): copied to the data folder on start.
   build({ ...node, sourcemap: false, entryPoints: ['src/cli/main.ts'], outfile: 'dist/cockpit-cli.js', external: ['electron'] }),
+  // `npm run bundle`: the onboarding zip for a second machine (COCKPIT-3).
+  build({ ...node, sourcemap: false, entryPoints: ['src/bundle/main.ts'], outfile: 'dist/cockpit-bundle.js' }),
   build({
     bundle: true,
     sourcemap: true,
