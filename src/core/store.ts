@@ -38,6 +38,7 @@ import type { StatusFile } from './status';
 import { appendLog, logLine, parseTask, setFront, type TaskFront } from './task';
 import {
   DEFAULT_WORKFLOW,
+  findPhase,
   findTrack,
   isReviewPhase,
   moveTo as moveToPhase,
@@ -51,6 +52,13 @@ import {
 } from './workflow';
 
 /** Everything the store touches on disk goes through this, so tests can count and fake it. */
+/** Result of a phase's `auto:` check; `note` is logged (first line). */
+export interface AutoResult {
+  pass: boolean;
+  note: string;
+}
+export type AutoRunner = (command: string, repo: string, key: string) => Promise<AutoResult>;
+
 export interface FsAdapter {
   readFile(p: string): Promise<string | null>;
   /** File names in a folder; [] if it doesn't exist. */
@@ -155,6 +163,7 @@ export class Store {
   private itemWatch = new Map<string, () => void>();
   private listeners: Array<(e: StoreEvent) => void> = [];
   watched: string[] = [];
+  private autoRunner: AutoRunner | null = null;
 
   constructor(
     private fs: FsAdapter,
@@ -525,10 +534,18 @@ export class Store {
     return hit?.id ?? null;
   }
 
+  /**
+   * task.md as it is on disk now. Skills append their own log lines, so the cached copy can be a
+   * moment behind the watcher; writing from it would drop their line.
+   */
+  private async freshTask(st: { ref: Parameters<typeof workDir>[0]; md: string }): Promise<string> {
+    return (await this.fs.readFile(path.join(workDir(st.ref), 'task.md'))) ?? st.md;
+  }
+
   private async setStatus(item: string, status: ItemStatus, what: string): Promise<void> {
     const st = this.items.get(item);
     if (!st || itemStatus(st.front) === status) return;
-    let md = setFront(st.md, { state: status });
+    let md = setFront(await this.freshTask(st), { state: status });
     md = appendLog(md, logLine(this.now(), what));
     await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
     st.md = md;
@@ -589,7 +606,7 @@ export class Store {
   private async applyMove(item: string, move: Move | null, note?: string): Promise<boolean> {
     const st = this.items.get(item);
     if (!st || !move) return false;
-    let md = setFront(st.md, { track: move.track, phase: move.phase });
+    let md = setFront(await this.freshTask(st), { track: move.track, phase: move.phase });
     md = appendLog(md, logLine(this.now(), move.what, note));
     await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
     st.md = md;
@@ -598,10 +615,45 @@ export class Store {
     return true;
   }
 
-  phaseDone(item: string, note?: string): Promise<boolean> {
+  async phaseDone(item: string, note?: string): Promise<boolean> {
     const st = this.items.get(item);
-    if (!st) return Promise.resolve(false);
-    return this.applyMove(item, phaseDoneMove(this.workflowFor(st.ref.repo), st.front.track, st.front.phase), note);
+    if (!st) return false;
+    const ok = await this.applyMove(item, phaseDoneMove(this.workflowFor(st.ref.repo), st.front.track, st.front.phase), note);
+    if (ok) await this.runAuto(item);
+    return ok;
+  }
+
+  /** Sets who runs a phase's `auto:` check (main: Cockpit's CLI in-process or a shell command). */
+  setAutoRunner(run: AutoRunner | null): void {
+    this.autoRunner = run;
+  }
+
+  /**
+   * "Phase done" landed on a phase with an `auto:` check: run it. It passes → the phase is
+   * passed and logged, and the next one is checked too. It fails → the phase stays, and the
+   * log says why, so the card's skill button is the next step.
+   */
+  private async runAuto(item: string): Promise<void> {
+    for (let i = 0; i < 10 && this.autoRunner; i++) {
+      const st = this.items.get(item);
+      if (!st) return;
+      const wf = this.workflowFor(st.ref.repo);
+      const p = findPhase(wf, st.front.track, st.front.phase);
+      if (!p?.auto) return;
+      let r: AutoResult;
+      try {
+        r = await this.autoRunner(p.auto, st.ref.repo, st.ref.key);
+      } catch (e) {
+        r = { pass: false, note: `auto check failed to run: ${String((e as Error)?.message ?? e)}` };
+      }
+      const note = r.note.split('\n')[0].trim();
+      if (!r.pass) {
+        await this.log(item, `${p.id} · auto check`, note);
+        return;
+      }
+      const move = phaseDoneMove(wf, st.front.track, st.front.phase);
+      if (!(await this.applyMove(item, { ...move, what: move.what.replace(' · done', ' · auto-passed') }, note))) return;
+    }
   }
   moveTo(item: string, phase: string, note?: string): Promise<boolean> {
     const st = this.items.get(item);
@@ -618,7 +670,7 @@ export class Store {
   async log(item: string, what: string, note?: string): Promise<void> {
     const st = this.items.get(item);
     if (!st) return;
-    const md = appendLog(st.md, logLine(this.now(), what, note));
+    const md = appendLog(await this.freshTask(st), logLine(this.now(), what, note));
     await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
     st.md = md;
   }

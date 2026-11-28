@@ -11,6 +11,8 @@ import { nodeFs } from './nodeFs';
 import { commitAll, pendingChanges, repoDiff } from './git';
 import { Store, type FsAdapter } from './store';
 import { refId } from './items';
+import { autoRunner } from './autoRun';
+import { runCli } from '../cli/cli';
 
 const refIdOf = (repo: string, key: string) => refId({ repo, key });
 import type { StatusFile } from './status';
@@ -302,6 +304,67 @@ describe('store', () => {
     await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' });
     expect(readFileSync(path.join(repo, '.work', 'ABC-7', 'ticket.md'), 'utf8')).toMatch(/# ABC-7: Title on its own line[\s\S]*- first\n- second/);
     expect((await store.intake({ text: second, repo, track: 'feature', branch: 'main', base: 'main' })).ok).toBe(false);
+  });
+
+  it('keeps a log line a skill just wrote to task.md when I mark the phase done right after', async () => {
+    const data = tmp('skilllog-data');
+    const repo = tmp('skilllog-repo');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
+    await store.load();
+    await store.intake({ text: 'SHOP-9: Refunds', repo, track: 'feature', branch: 'main', base: 'main' });
+    const file = path.join(repo, '.work', 'SHOP-9', 'task.md');
+    // A skill appends its line; the watcher hasn't told the store yet.
+    writeFileSync(file, readFileSync(file, 'utf8').trimEnd() + '\n- 2026-11-28 09:00 · spec · draft written · waiting for my ok\n');
+    expect(await store.phaseDone(refIdOf(repo, 'SHOP-9'))).toBe(true);
+    const task = readFileSync(file, 'utf8');
+    expect(task).toContain('spec · draft written · waiting for my ok');
+    expect(task).toMatch(/phase: arch-gate/);
+    expect(task.indexOf('draft written')).toBeLessThan(task.indexOf('spec · done → arch-gate'));
+    store.close();
+  });
+
+  it('passes the arch gate without Claude for a small spec, and leaves a big one to the skill', async () => {
+    const data = tmp('auto-data');
+    const repo = tmp('auto-repo');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
+    store.setAutoRunner(autoRunner());
+    await store.load();
+    for (const key of ['SHOP-10', 'SHOP-11']) await store.intake({ text: `${key}: Export`, repo, track: 'feature', branch: 'main', base: 'main' });
+    const small = '- **EXP-1** Downloads a CSV. Done when: one row per order.\n';
+    const big = small + '- **EXP-2** Orders are kept in a new table. Done when: it survives a restart.\n';
+    writeFileSync(path.join(repo, '.work', 'SHOP-10', 'spec.md'), small);
+    writeFileSync(path.join(repo, '.work', 'SHOP-11', 'spec.md'), big);
+
+    await store.phaseDone(refIdOf(repo, 'SHOP-10'));
+    const passed = readFileSync(path.join(repo, '.work', 'SHOP-10', 'task.md'), 'utf8');
+    expect(passed).toMatch(/phase: testplan/);
+    expect(passed).toMatch(/· arch-gate · auto-passed → testplan · small spec \(1 requirements/);
+    expect(readFileSync(path.join(repo, '.work', 'SHOP-10', 'arch-gate.md'), 'utf8')).toMatch(/\*\*Level:\*\* none/);
+
+    await store.phaseDone(refIdOf(repo, 'SHOP-11'));
+    const held = readFileSync(path.join(repo, '.work', 'SHOP-11', 'task.md'), 'utf8');
+    expect(held).toMatch(/phase: arch-gate/);
+    expect(held).toMatch(/· arch-gate · auto check · needs \/arch-gate: 1 signal word \(hard to undo\)/);
+    expect(existsSync(path.join(repo, '.work', 'SHOP-11', 'arch-gate.md'))).toBe(false);
+    store.close();
+  });
+
+  it('cockpit-cli logs to task.md and checks a doc against its contract', async () => {
+    const repo = tmp('cli-repo');
+    const dir = path.join(repo, '.work', 'K-1');
+    mkdirSync(path.join(dir), { recursive: true });
+    writeFileSync(path.join(dir, 'task.md'), '---\nkey: K-1\nphase: spec\n---\n\n# Log\n\n- 2026-11-28 08:00 · intake\n');
+    const now = () => new Date(2026, 10, 28, 9, 5);
+    const sub = path.join(repo, 'src');
+    mkdirSync(sub);
+    expect(await runCli(['log', 'K-1', 'spec', '·', 'draft written · waiting for my ok'], sub, now)).toEqual({ code: 0, out: 'logged: 2026-11-28 09:05 · spec · draft written · waiting for my ok' });
+    expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/- 2026-11-28 08:00 · intake\n- 2026-11-28 09:05 · spec · draft written · waiting for my ok\n/);
+
+    writeFileSync(path.join(dir, 'handoff.md'), '# Handoff\n## Next\n1. x\n');
+    const r = await runCli(['check', 'K-1', 'handoff'], repo);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/^problems · handoff\.md · \d+ tokens\n- missing "## Goal"/);
+    expect((await runCli(['check', 'K-9', 'spec'], repo)).code).toBe(2);
   });
 
   it('creates a work item from a plain prompt or from nothing, with a key made from the repo name', async () => {

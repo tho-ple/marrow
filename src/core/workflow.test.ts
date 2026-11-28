@@ -11,7 +11,8 @@ describe('workflow file', () => {
   it('loads the default tracks with their phases', () => {
     const w = wf(DEFAULT_WORKFLOW);
     expect(w.tracks.map((t) => t.id)).toEqual(['feature', 'improvement', 'bug', 'visual']);
-    expect(w.tracks[0].phases.find((p) => p.id === 'pr')).toEqual({ id: 'pr', skill: '/open-pr', tool: null, review: true });
+    expect(w.tracks[0].phases.find((p) => p.id === 'pr')).toEqual({ id: 'pr', skill: '/open-pr', tool: null, review: true, auto: null });
+    expect(w.tracks[0].phases.find((p) => p.id === 'arch-gate')?.auto).toBe('cockpit archgate-pre');
   });
 
   it.each([

@@ -29,7 +29,7 @@ test('a new work item starts from a prompt or from nothing, and Create and start
   await page.click('.intake button:text-is("Create")');
   await expect(card(page, 'SHOP-2')).toHaveCount(1);
   await expect(card(page, 'SHOP-2').locator('.title')).toHaveText('Tidy up');
-  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/9');
+  await expect(card(page, 'SHOP-2').locator('.progress-n')).toHaveText('0/10');
 });
 
 test('the overview shows where the work item is, and code in docs and the diff opens in the editor in one click', async () => {

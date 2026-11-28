@@ -15,7 +15,7 @@ test('each session is its own card; work items sit beside the board; a session d
   });
   const { page } = c;
   await expect(card(page, 'K-1').locator('.title')).toHaveText('Export orders');
-  await expect(card(page, 'K-1').locator('.card-meta')).toHaveText('feature · testplan1/9');
+  await expect(card(page, 'K-1').locator('.card-meta')).toHaveText('feature · testplan2/10');
   await expect(card(page, 'K-2').locator('.card-meta')).toHaveText('bug · reproduce0/7');
   await expect(card(page, 'K-1').locator('.next-label')).toHaveText('next: /testplan');
   await expect(page.locator('.lanes .card')).toHaveCount(0); // no session, no card

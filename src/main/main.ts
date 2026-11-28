@@ -21,6 +21,7 @@ import { nodeFs } from '../core/nodeFs';
 import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
 import { Store } from '../core/store';
+import { autoRunner } from '../core/autoRun';
 import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
@@ -188,6 +189,7 @@ const saveSettings = () => nodeFs.writeFile(settingsFile, JSON.stringify(setting
 // ---------- store + terminals ----------
 
 const store = new Store(nodeFs, dataDir);
+store.setAutoRunner(autoRunner());
 // Test runs may look at what the store reads and watches (T34).
 if (testMode) (globalThis as { __cockpitStore?: Store }).__cockpitStore = store;
 const ptys = new Map<string, Pty>();
@@ -435,7 +437,17 @@ const usageScanner = new UsageScanner(claudeProjects);
 
 // ---------- hook install ----------
 
+/** The workflow skills call `node "<data>/cockpit-cli.js" …` for their deterministic steps. */
+async function installCli(): Promise<void> {
+  try {
+    await copyFile(path.join(__dirname, 'cockpit-cli.js'), path.join(dataDir, 'cockpit-cli.js'));
+  } catch {
+    /* not built (dev without build) */
+  }
+}
+
 async function setupHook(): Promise<void> {
+  void installCli();
   if (process.env.COCKPIT_NO_HOOK_INSTALL) return;
   // A test run (own data folder) only installs into a settings file it was given.
   if (testMode && !process.env.COCKPIT_CLAUDE_SETTINGS) return;

@@ -11,6 +11,8 @@ await Promise.all([
   build({ ...node, entryPoints: ['src/main/preload.ts'], outfile: 'dist/preload.js', external: ['electron'] }),
   // The hook runs once per Claude event: plain Node, no source map, nothing but fs/path/os.
   build({ ...node, sourcemap: false, entryPoints: ['src/hook/hook.ts'], outfile: 'dist/cockpit-hook.js' }),
+  // The skills' deterministic steps (src/cli): copied to the data folder on start.
+  build({ ...node, sourcemap: false, entryPoints: ['src/cli/main.ts'], outfile: 'dist/cockpit-cli.js', external: ['electron'] }),
   build({
     bundle: true,
     sourcemap: true,

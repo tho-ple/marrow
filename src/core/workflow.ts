@@ -5,6 +5,12 @@ export interface Phase {
   skill: string | null;
   tool: string | null;
   review: boolean;
+  /**
+   * A deterministic check Cockpit runs when "phase done" lands on this phase. It passes →
+   * the phase is passed and logged without starting Claude. `cockpit <cmd>` runs Cockpit's own
+   * CLI in-process; anything else runs as a shell command with COCKPIT_TICKET set.
+   */
+  auto: string | null;
 }
 
 export interface Track {
@@ -18,7 +24,7 @@ export interface Workflow {
 
 export type WorkflowResult = { ok: true; workflow: Workflow } | { ok: false; error: string };
 
-const PHASE_KEYS = new Set(['id', 'skill', 'tool', 'review']);
+const PHASE_KEYS = new Set(['id', 'skill', 'tool', 'review', 'auto']);
 const TRACK_KEYS = new Set(['phases']);
 
 /** Reads `workflow.yaml` (FLOW-3). Errors name the line, so a broken file is easy to fix. */
@@ -73,7 +79,14 @@ export function parseWorkflow(text: string): WorkflowResult {
       if (p.tool !== undefined && typeof p.tool !== 'string') return { ok: false, error: `${where}phase "${id}": "tool" must be text` };
       if (p.skill && p.tool) return { ok: false, error: `${where}phase "${id}": use "skill" or "tool", not both` };
       if (p.review !== undefined && typeof p.review !== 'boolean') return { ok: false, error: `${where}phase "${id}": "review" must be true or false` };
-      phases.push({ id, skill: (p.skill as string) || null, tool: (p.tool as string) || null, review: p.review === true });
+      if (p.auto !== undefined && typeof p.auto !== 'string') return { ok: false, error: `${where}phase "${id}": "auto" must be text` };
+      phases.push({
+        id,
+        skill: (p.skill as string) || null,
+        tool: (p.tool as string) || null,
+        review: p.review === true,
+        auto: (p.auto as string)?.trim() || null,
+      });
     }
     tracks.push({ id: trackId, phases });
   }
@@ -149,6 +162,8 @@ export const DEFAULT_WORKFLOW = `# Cockpit workflow: tracks → phases → skill
 # skill:  a Claude Code skill; the card gets a start button that runs "<skill> <KEY>".
 # tool:   a command or my own skill ("/name" runs in Claude, anything else in a shell tab).
 # review: true parks the card in "In review" while nothing runs.
+# auto:   a deterministic check run when "phase done" lands here; it passes → the phase is
+#         passed without starting Claude. "cockpit <cmd>" is Cockpit's own CLI.
 # A phase with neither is work I do myself.
 # Edits apply without a restart. A repo may override this with <repo>/.work/workflow.yaml.
 
@@ -156,6 +171,7 @@ tracks:
   feature:
     phases:
       - { id: spec,     skill: /spec }
+      - { id: arch-gate, skill: /arch-gate, auto: cockpit archgate-pre }
       - { id: testplan, skill: /testplan }
       - { id: slice }
       - { id: build,    skill: /build }

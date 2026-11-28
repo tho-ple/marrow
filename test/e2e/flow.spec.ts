@@ -25,16 +25,16 @@ test('phase done is one click and logged; a written hand-off offers continue', a
   const task = () => readFileSync(path.join(c.projects, 'shop', '.work', 'K-1', 'task.md'), 'utf8');
 
   await card(page, 'K-1').locator('button:has-text("phase done")').click();
-  await expect(card(page, 'K-1').locator('.phase')).toHaveText('testplan');
-  expect(task()).toMatch(/phase: testplan/);
-  expect(task()).toMatch(/- \d{4}-\d\d-\d\d \d\d:\d\d · spec · done → testplan\n/);
+  await expect(card(page, 'K-1').locator('.phase')).toHaveText('arch-gate');
+  expect(task()).toMatch(/phase: arch-gate/);
+  expect(task()).toMatch(/- \d{4}-\d\d-\d\d \d\d:\d\d · spec · done → arch-gate\n/);
   await page.fill('.toast input.note', 'spec approved');
   await page.keyboard.press('Enter');
-  await expect.poll(task).toMatch(/testplan · note · spec approved/);
+  await expect.poll(task).toMatch(/arch-gate · note · spec approved/);
 
   await card(page, 'K-1').locator('button:has-text("start")').click();
   const tab = await activeView(page);
-  await waitForText(page, tab, 'stub got: /testplan K-1');
+  await waitForText(page, tab, 'stub got: /arch-gate K-1');
   await page.locator(`.term[data-tab="${tab}"] .xterm`).click();
   await page.keyboard.type('/handoff K-1');
   await page.keyboard.press('Enter');
@@ -44,10 +44,10 @@ test('phase done is one click and logged; a written hand-off offers continue', a
   await page.click('.tab.board-tab');
   await expect(sessionCards(page, 'K-1')).toHaveCount(0, { timeout: 10_000 });
   // closing the step offers "phase done too?"
-  await expect(page.locator('.toast', { hasText: 'testplan done too?' })).toHaveCount(1);
+  await expect(page.locator('.toast', { hasText: 'arch-gate done too?' })).toHaveCount(1);
 
   await page.locator('.item[data-key="K-1"] button[title="Details: steps, log, phases"]').click();
-  await expect(page.locator('.steps li.closed .s-name')).toHaveText('/testplan K-1');
+  await expect(page.locator('.steps li.closed .s-name')).toHaveText('/arch-gate K-1');
   await page.keyboard.press('Escape');
 
   await card(page, 'K-1').locator('button:has-text("continue")').click();
