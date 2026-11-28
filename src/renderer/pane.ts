@@ -390,7 +390,43 @@ export class Pane {
       : null;
     if (other && openPhases?.has('#other')) (other as HTMLDetailsElement).open = true;
 
-    const docs = o.docs.filter((d) => !isTask(d));
+    // What the work item is about. Not every item runs the full workflow, so without a spec the
+    // ticket stands in, and the view says so.
+    const b = o.brief;
+    const fromLink = (rel: string) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text: rel.split('/').pop()! });
+    const whatBody = b.summaryHtml ? sanitized(b.summaryHtml) : null;
+    if (whatBody) whatBody.classList.add('ov-what-body');
+    const what = h(
+      'section.ov-what',
+      { 'data-source': b.source },
+      h(
+        'div.ov-what-head',
+        {},
+        h('span.ov-label', { text: 'What it is' }),
+        b.rel
+          ? h('span.ov-sub', {}, 'from ', fromLink(b.rel), b.source === 'spec' ? ` · ${b.requirements ?? 0} requirements` : '')
+          : null,
+        b.source === 'ticket' ? h('span.tag.nospec', { text: 'no spec written', title: 'Fine for items that skip the spec; the ticket stands in.' }) : null,
+      ),
+      whatBody,
+      b.criteriaHtml ? h('div.ov-criteria', {}, h('div.ov-sub2', { text: 'Acceptance criteria' }), sanitized(b.criteriaHtml)) : null,
+      b.source === 'none' ? h('p.muted.small', { text: 'No spec.md and no ticket.md yet: the docs below and the log are all there is.' }) : null,
+    );
+    if (whatBody) {
+      // Long tickets fold; one click shows all.
+      requestAnimationFrame(() => {
+        if (whatBody.scrollHeight <= 190) return;
+        whatBody.classList.add('clamped');
+        const more = h('button.mini.ov-more', { text: 'show all' });
+        more.onclick = () => {
+          const clamped = whatBody.classList.toggle('clamped');
+          more.textContent = clamped ? 'show all' : 'show less';
+        };
+        whatBody.after(more);
+      });
+    }
+
+    const gists = o.gists;
     const taskRel = o.docs.find(isTask);
     this.content.replaceChildren(
       h(
@@ -398,11 +434,30 @@ export class Pane {
         {},
         h('h1.ov-title', {}, h('span.key', { text: f.key }), ' ', f.title),
         h('div.ov-meta', {}, h('span', { text: `track ${f.track}` }), f.branch ? h('span', { text: `branch ${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
+        what,
         now,
         h('h2.ov-h', { text: 'Phases' }),
         phases,
         other,
-        docs.length ? h('div.ov-docs', {}, h('span.muted', { text: 'Docs: ' }), docs.map((d) => this.docButton(d, d.split('/').pop()!.replace(/\.md$/i, '')))) : null,
+        gists.length
+          ? h(
+              'div.ov-docs',
+              {},
+              h('h2.ov-h', { text: 'Docs' }),
+              h(
+                'ul.ov-doclist',
+                {},
+                gists.map((g) =>
+                  h(
+                    'li',
+                    {},
+                    this.docButton(g.rel, g.name.replace(/\.md$/i, '')),
+                    h('div.ov-gist', {}, h('span.ov-gist-title', { text: g.title }), g.gist ? h('span.muted', { text: g.gist }) : null),
+                  ),
+                ),
+              ),
+            )
+          : null,
         taskRel ? h('p.muted.small', {}, h('a', { href: '#', 'data-jump-doc': taskRel, 'data-jump-line': '0', text: 'task.md as written' })) : null,
       ),
     );

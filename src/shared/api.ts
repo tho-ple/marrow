@@ -83,6 +83,16 @@ export interface OverviewView extends Overview {
   handoff: { rel: string; next: string | null; open: string | null } | null;
   /** The work item's own docs (relative to the repo). */
   docs: string[];
+  /** What the work item is about: spec "In short", or the ticket when there is no spec. HTML is sanitized by the renderer. */
+  brief: {
+    source: 'spec' | 'ticket' | 'none';
+    rel: string | null;
+    summaryHtml: string | null;
+    criteriaHtml: string | null;
+    requirements: number | null;
+  };
+  /** Title and first line of each doc (task.md left out). */
+  gists: Array<{ rel: string; name: string; title: string; gist: string }>;
 }
 
 /** A code reference in a doc, as the renderer found it. */

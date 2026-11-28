@@ -10,6 +10,7 @@ import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingC
 import { cleanDraft, commitPrompt, hashText } from '../core/commit';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
 import { buildOverview, section } from '../core/overview';
+import { buildBrief, gistOf } from '../core/brief';
 import { installHook } from '../core/hookFile';
 import { HOOK_MARK, hookCommand, statusLineCommand } from '../core/hookInstall';
 import { installStatusLine } from '../core/hookFile';
@@ -401,6 +402,7 @@ async function overview(item: string): Promise<OverviewView | null> {
   const handoffDoc = docs.find((d) => /\/handoff\.md$/i.test(d.rel));
   const html = (md: string | null) => (md ? renderDoc(md).html : null);
   const card = store.view(ownTabs()).items.find((c) => c.id === item);
+  const brief = buildBrief(docs.map((d) => ({ name: d.rel.split('/').pop()!, md: d.md })));
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -408,6 +410,17 @@ async function overview(item: string): Promise<OverviewView | null> {
     next: card?.next ?? null,
     handoff: handoffDoc ? { rel: handoffDoc.rel, next: html(section(handoffDoc.md, /^next\b/i)), open: html(section(handoffDoc.md, /^open questions?\b/i)) } : null,
     docs: docs.map((d) => d.rel),
+    brief: {
+      source: brief.source,
+      rel: brief.file ? `.work/${st.ref.key}/${brief.file}` : null,
+      summaryHtml: html(brief.summary),
+      criteriaHtml: brief.criteria.length ? html(brief.criteria.map((c) => `- ${c}`).join('\n')) : null,
+      requirements: brief.requirements,
+    },
+    gists: docs
+      .filter((d) => !/\/task\.md$/i.test(d.rel))
+      .sort((a, b) => a.rel.localeCompare(b.rel))
+      .map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
   };
 }
 

@@ -417,7 +417,22 @@ textarea.intake-text { font-family: var(--mono); font-size: 12.5px; }
 .ov-text { flex: 1; min-width: 0; }
 .ov-phase > p { margin: 0 0 6px 34px; }
 .ov-other { margin-top: 8px; }
-.ov-docs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 18px; font-size: 13px; }
+.ov-docs { margin-top: 4px; font-size: 13px; }
+.ov-doclist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: baseline; }
+.ov-doclist > li { display: contents; }
+.ov-doclist .doc-link { justify-self: start; }
+.ov-gist { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ov-gist-title { font-weight: 600; }
+.ov-gist .muted { font-size: 12.5px; line-height: 1.4; }
+
+/* "What it is": spec In short, or the ticket when there is no spec */
+.ov-what { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 14px 0; background: var(--card); }
+.ov-what-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.ov-what-body { font-size: 13.5px; max-height: none; }
+.ov-what-body.clamped { max-height: 150px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
+.ov-more { margin-top: 4px; }
+.ov-criteria { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tag.nospec { border-color: var(--muted); color: var(--muted); }
 
 /* ---------- diff: by docs ---------- */
 .dgroup { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 8px; font-size: 13px; }
