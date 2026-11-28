@@ -72,6 +72,8 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect(page.locator('.ov-phase.st-done[data-phase="spec"]')).toHaveCount(1);
   await expect(page.locator('.ov-phase.st-current[data-phase="build"]')).toHaveCount(1);
   await expect(page.locator('.ov-docs .doc-link', { hasText: 'task' })).toHaveCount(0);
+  await expect(page.locator('.ov-what[data-source="spec"] .ov-what-head')).toContainText('from spec.md · 1 requirements');
+  await expect(page.locator('.ov-doclist .ov-gist-title', { hasText: 'Debrief' })).toHaveCount(1);
 
   await page.click('.ov-docs .doc-link:has-text("debrief")');
   await page.click('a.coderef:has-text("src/export.ts › exportCsv")');
@@ -90,6 +92,40 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect.poll(() => editorCalls(calls).at(-1)).toEqual({ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 2 });
   await exp.locator('.dm-where').first().click();
   await expect(page.locator('.pane-content .path')).toContainText('debrief.md');
+});
+
+test('without a spec, the overview says what the work item is from its ticket, and each doc in a line', async () => {
+  c = await launch({
+    items: [
+      {
+        key: 'K-2',
+        repo: 'shop',
+        phase: 'build',
+        docs: {
+          'ticket.md': [
+            '# K-2: Tidy helpers',
+            '',
+            '## Description',
+            'Move the date helpers into one file.',
+            '',
+            '## Acceptance criteria',
+            '- One import for all date helpers',
+            '- No behaviour change',
+          ].join('\n'),
+          'notes.md': '# Where the helpers are\n\nThree copies: orders, invoices and export.\n',
+        },
+      },
+    ],
+  });
+  const { page } = c;
+  await card(page, 'K-2').locator('button[title="Docs"]').click();
+  const what = page.locator('.ov-what[data-source="ticket"]');
+  await expect(what.locator('.tag.nospec')).toHaveText('no spec written');
+  await expect(what.locator('.ov-what-body')).toHaveText('Move the date helpers into one file.');
+  await expect(what.locator('.ov-criteria li')).toHaveText(['One import for all date helpers', 'No behaviour change']);
+  await expect(page.locator('.ov-doclist li', { hasText: 'Where the helpers are' })).toContainText('Three copies: orders, invoices and export.');
+  await page.click('.ov-what-head a:has-text("ticket.md")');
+  await expect(page.locator('.pane-doc .markdown h1, .markdown h1').first()).toContainText('K-2: Tidy helpers');
 });
 
 test('the new work item dialog: clicked fields take the typing and the paste, and the track is a row of buttons', async () => {
