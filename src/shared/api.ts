@@ -8,6 +8,7 @@ import type { TaskFront } from '../core/task';
 import type { WhyAnswer } from '../core/why';
 import type { Mention } from '../core/coderefs';
 import type { Overview } from '../core/overview';
+import type { Check, Headline, StripStep } from '../core/steps';
 import type { NextStep } from '../core/flow';
 import type { RateLimits } from '../core/limits';
 import type { UsageSummary } from '../core/usage';
@@ -93,6 +94,15 @@ export interface OverviewView extends Overview {
   };
   /** VIEW-1: title and first line of each doc (task.md left out), oldest first. */
   gists: Array<{ rel: string; name: string; title: string; gist: string }>;
+  /** COCKPIT-7: spec, the agent's docs, my checks and my own steps, in one row. */
+  strip: StripStep[];
+  /** Whose turn it is, in one line. */
+  headline: Headline;
+  /** My checklist in verify.md. */
+  checks: Check[];
+  /** steps.yaml couldn't be read: why. */
+  stepsError: string | null;
+  stepsFile: string;
 }
 
 /** A code reference in a doc, as the renderer found it. */
@@ -220,6 +230,12 @@ export interface CockpitApi {
   /** Commits all that isn't committed yet in the work item's repo (.work/ stays out). */
   commit(item: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }>;
   overview(item: string): Promise<OverviewView | null>;
+  /** Runs one of my own steps (steps.yaml) in a new Claude tab. */
+  runStep(item: string, id: string): Promise<TabInfo | null>;
+  addCheck(item: string, text: string): Promise<void>;
+  toggleCheck(item: string, line: number, done: boolean): Promise<void>;
+  /** Opens steps.yaml (the repo's, else the data folder's) in the default app. */
+  editSteps(item: string): Promise<void>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
   openInEditor(item: string, rel: string, line: number | null): Promise<void>;
   editorName(): Promise<string | null>;

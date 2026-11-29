@@ -37,10 +37,10 @@ export interface Move {
   what: string;
 }
 
-/** FLOW-2, FLOW-3: "spec ok" moves to work, "done" moves work to done. Nothing checks the move. */
+/** FLOW-2, FLOW-3: "approve spec" moves to work, "done" moves work to done. Nothing checks the move. */
 export function phaseDone(phase: string): Move | null {
   const p = normalizePhase(phase);
-  if (p === SPEC) return { phase: WORK, what: 'spec · ok → work' };
+  if (p === SPEC) return { phase: WORK, what: 'spec · approved → work' };
   if (p === WORK) return { phase: DONE, what: 'work · done' };
   return null;
 }
@@ -52,7 +52,7 @@ export function moveTo(from: string, to: string): Move | null {
 }
 
 /** The button text for "this step is finished". */
-export const doneLabel = (phase: string) => (normalizePhase(phase) === SPEC ? 'spec ok' : 'done');
+export const doneLabel = (phase: string) => (normalizePhase(phase) === SPEC ? 'approve spec' : 'done');
 
 /** cockpit.md as it lands in the data folder: `{{DATA}}` becomes that folder, with forward slashes. */
 export const cockpitMd = (template: string, dataDir: string) => template.replace(/\{\{DATA\}\}/g, dataDir.replace(/\\/g, '/'));

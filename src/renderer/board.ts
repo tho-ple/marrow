@@ -165,7 +165,7 @@ function renderItem(item: ItemView): HTMLElement {
       h('span.title', { text: item.title, title: item.title }),
       h('button.icon', { text: '▤', title: 'Docs', onclick: stop(() => actions.openDocsTab(item.id)) }),
       h('button.icon.cancel', { text: '✕', title: 'Cancel work item (restorable from the archive)', onclick: stop(() => cancelCard(item)) }),
-      h('button.icon', { text: '⋯', title: 'Details: steps and log', onclick: stop(() => actions.openDetail(item.id)) }),
+      h('button.icon', { text: '⋯', title: 'Details: sessions, move to a step, log', onclick: stop(() => actions.openDetail(item.id)) }),
     ),
     h(
       'div.card-meta',
@@ -178,7 +178,8 @@ function renderItem(item: ItemView): HTMLElement {
       ? h('div.next', {}, h('span.next-label', { text: 'waiting' }), h('span.next-actions', {}, h('button.mini.primary', { text: 'start', title: 'Make it the active work item on its branch', onclick: stop(() => ensureActive(item)) })))
       : nextLine(item),
   );
-  el.addEventListener('click', () => actions.openDetail(item.id));
+  // COCKPIT-7: opening a work item shows where it stands; nothing starts until I press start.
+  el.addEventListener('click', () => actions.openDocsTab(item.id));
   // SES-5: drop a session card onto a work item to attach it.
   el.addEventListener('dragover', (e) => {
     if (!e.dataTransfer?.types.includes(SESSION_TYPE)) return;
@@ -222,8 +223,8 @@ function nextLine(item: ItemView): HTMLElement | null {
   if (!n) return null;
   const guarded = (fn: () => Promise<unknown>) => stop(async () => (await ensureActive(item)) && fn());
   const buttons: HTMLElement[] = [];
-  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: 'start', title: n.command, onclick: guarded(async () => actions.opened(await api.startStep(item.id))) }));
-  if (n.kind !== 'done') buttons.push(h('button.mini', { text: `✓ ${doneLabel(item.phase)}`, title: n.kind === 'skill' ? 'The spec is agreed: the agent may build it (one click; you can add a note after)' : 'The work is finished (one click; you can add a note after)', onclick: stop(() => phaseDone(item)) }));
+  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: n.kind === 'skill' ? 'start /spec' : 'start session', title: `New Claude tab: ${n.command}`, onclick: guarded(async () => actions.opened(await api.startStep(item.id))) }));
+  if (n.kind !== 'done') buttons.push(h('button.mini', { text: `✓ ${doneLabel(item.phase)}`, title: n.kind === 'skill' ? 'The spec is agreed: the agent may build it. Nothing starts on its own (one click; you can add a note after)' : 'The work is finished (one click; you can add a note after)', onclick: stop(() => phaseDone(item)) }));
   if (n.kind === 'done') buttons.push(h('button.mini.primary', { text: 'archive', onclick: stop(() => archiveCard(item)) }));
   if (item.hasHandoff && n.kind !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${item.key}`, onclick: guarded(async () => actions.opened(await api.continueItem(item.id))) }));
   if (n.kind !== 'done') buttons.push(h('button.mini', { text: 'park', title: 'Back to the backlog: frees the branch, phase and docs stay', onclick: stop(() => api.park(item.id)) }));
@@ -235,7 +236,7 @@ export async function phaseDone(card: Pick<ItemView, 'id' | 'key' | 'phase' | 'p
   if (!(await api.phaseDone(card.id))) return;
   // The board push may not have arrived yet: the next step comes from the fixed flow.
   const input = h('input.note', { type: 'text', placeholder: 'Note (optional)' });
-  const box = h('div', {}, h('div', { text: from === 'spec' ? `${card.key}: spec ok → work. The agent takes it from here.` : `${card.key}: done.` }), input);
+  const box = h('div', {}, h('div', { text: from === 'spec' ? `${card.key}: spec approved → work. Start a session when you want.` : `${card.key}: done.` }), input);
   const remove = toast(box, [{ label: 'Save note', run: () => api.logNote(card.id, input.value) }], 15000);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {

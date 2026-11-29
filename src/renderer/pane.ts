@@ -9,7 +9,6 @@ import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
 import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
-import { doneLabel } from '../core/flow';
 import { ensureActive, phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
@@ -64,8 +63,8 @@ export class Pane {
   private title = h('div.pane-title');
   private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: its step, what happened last, the docs the agent wrote and the log' });
   private diffBtn = h('button.pane-diff', { text: 'Changes', title: 'Live diff of the working tree against the work item’s base, with what the docs say about each file' });
-  private specLabel = h('span.pane-spec', { text: 'spec.md', title: 'While the spec is written the pane shows only the spec; the overview comes after your ok' });
-  private specDoneBtn = h('button.mini.pane-spec-done', { text: '✓ spec ok', title: 'The spec is agreed: the item moves to work, and the pane shows the overview' });
+  private specLabel = h('button.pane-spec', { text: 'Spec', title: 'spec.md, while it waits for your approval' });
+  private specDoneBtn = h('button.mini.primary.pane-spec-done', { text: '✓ approve spec', title: 'The spec is agreed: the item moves to work. Nothing starts on its own.' });
   private scroll = h('div.pane-scroll');
   private content = h('article.pane-content');
   private tray = h('div.pane-tray');
@@ -88,6 +87,8 @@ export class Pane {
   /** The diff scope I picked; null: Cockpit picks (the next commit when there is one). */
   private diffWant: DiffScope | null = null;
   private startDiff: string | null = null;
+  /** The shown item's step and session states, last time the overview drew them. */
+  private liveSig = '';
   /** The proposed-commit box per work item, kept so a typed message survives live refreshes. */
   private commits = new Map<string, { el: HTMLElement; msg: HTMLTextAreaElement; head: HTMLElement; info: HTMLElement; edited: boolean }>();
 
@@ -97,7 +98,7 @@ export class Pane {
       'aside.pane',
       // CHROME-2: clicking anywhere in the pane gives it focus, so its top edge lights up.
       { tabindex: '-1' },
-      h('header.pane-head', {}, this.title, h('nav.pane-tabs', {}, this.overviewBtn, this.diffBtn), this.specLabel, h('span.spacer'), this.specDoneBtn),
+      h('header.pane-head', {}, this.title, h('nav.pane-tabs', {}, this.overviewBtn, this.specLabel, this.diffBtn), h('span.spacer'), this.specDoneBtn),
       this.scroll,
       this.tray,
       this.selBtn,
@@ -110,6 +111,7 @@ export class Pane {
     this.el.addEventListener('keydown', touch);
     this.diffBtn.addEventListener('click', () => void (this.mode === 'diff' ? this.openOverview() : this.openDiff()));
     this.overviewBtn.addEventListener('click', () => void this.openOverview());
+    this.specLabel.addEventListener('click', () => void this.openDoc(this.specRel()));
     this.specDoneBtn.addEventListener('click', () => {
       const card = this.item ? cardOf(this.item) : undefined;
       if (card) void phaseDone(card);
@@ -165,7 +167,7 @@ export class Pane {
       this.startDiff = null;
       return this.openDiff();
     }
-    if (this.specMode) return this.openDoc(this.specRel());
+    if (this.specMode) return this.specRel() ? this.openDoc(this.specRel()) : this.openOverview();
     const start = this.lastDoc.get(this.item);
     const doc = start && start !== OVERVIEW ? this.docs.find((d) => d.rel === start) : undefined;
     if (doc) await this.openDoc(doc.rel);
@@ -179,14 +181,22 @@ export class Pane {
   /** The board moved on (or back): leaving the spec phase switches the pane to the overview. */
   async syncPhase(): Promise<void> {
     if (!this.item) return;
-    const spec = isSpecPhase(cardOf(this.item)?.phase);
+    const card = cardOf(this.item);
+    const spec = isSpecPhase(card?.phase);
     await this.refreshList();
-    if (spec === this.specMode) return;
+    // The headline says whose turn it is: a session that starts, stops or asks redraws it.
+    const live = `${card?.phase}|${(card?.sessions ?? []).map((x) => `${x.id}:${x.status}`).join(',')}`;
+    const moved = live !== this.liveSig;
+    this.liveSig = live;
+    if (spec === this.specMode) {
+      if (moved && this.mode === 'overview') await this.openOverview(true);
+      return;
+    }
     await this.leaveDoc();
     if (this.mode === 'diff') api.watchDiff(null);
     this.specMode = spec;
     this.mode = 'overview';
-    if (spec) await this.openDoc(this.specRel());
+    if (spec && this.specRel()) await this.openDoc(this.specRel());
     else await this.openOverview();
   }
 
@@ -196,14 +206,13 @@ export class Pane {
     this.renderList();
   }
 
-  /** Two tabs, Overview and Changes; in the spec phase only the spec. */
+  /** Overview and Changes; while the spec waits for my approval also Spec, with the approve button. */
   private renderList(): void {
-    this.overviewBtn.classList.toggle('hidden', this.specMode);
-    this.diffBtn.classList.toggle('hidden', this.specMode);
     this.specLabel.classList.toggle('hidden', !this.specMode);
-    this.specDoneBtn.classList.toggle('hidden', !this.specMode || !this.item || !cardOf(this.item));
+    this.specDoneBtn.classList.toggle('hidden', !this.specMode || !this.specRel() || !this.item || !cardOf(this.item));
     this.diffBtn.classList.toggle('active', this.mode === 'diff');
     this.overviewBtn.classList.toggle('active', this.mode === 'overview');
+    this.specLabel.classList.toggle('active', this.mode === 'doc' && !!this.rel && isSpecDoc(this.rel));
   }
 
   /** A button that opens a doc, with the mark when it changed since I last read it (WS-7). */
@@ -352,75 +361,193 @@ export class Pane {
     const f = o.front;
     const card = this.item ? cardOf(this.item) : undefined;
     const live = card?.sessions ?? [];
-
-    const nextButtons: HTMLElement[] = [];
-    if (card && o.next && o.next.kind !== 'done') {
-      nextButtons.push(h('button.mini.primary', { text: o.next.kind === 'skill' ? `start ${o.next.command}` : 'start a work session', title: o.next.command, onclick: async () => (await ensureActive(card)) && actions.opened(await api.startStep(card.id)) }));
-      nextButtons.push(h('button.mini', { text: `✓ ${doneLabel(f.phase)}`, onclick: () => void phaseDone(card) }));
-    }
     const sanitized = (html: string) => {
       const d = h('div.markdown.small-md');
       d.innerHTML = DOMPurify.sanitize(html);
       return d;
     };
+    const fromLink = (rel: string, text = rel.split('/').pop()!) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text });
+    const startSession = async () => card && (await ensureActive(card)) && actions.opened(await api.startStep(card.id));
+    const goToSession = () => {
+      const s = live.find((x) => x.status === 'needs-input' && x.tab) ?? live.find((x) => x.tab);
+      if (s?.tab) actions.activate(s.tab);
+      else toast('The session runs outside Marrow.');
+    };
 
+    // ---- 1. the headline: whose turn it is, with the one thing to do about it ----
+    const hl = o.headline;
+    const act: Record<NonNullable<typeof hl.action>, [string, () => unknown]> = {
+      'start-spec': ['start /spec', startSession],
+      'approve-spec': ['✓ approve spec', () => card && phaseDone(card)],
+      'go-to-session': ['go to session', goToSession],
+      'start-session': ['start session', startSession],
+      archive: ['archive', async () => card && (await api.archive(card.id)) && toast(`${f.key} archived.`)],
+    };
+    const buttons: HTMLElement[] = [];
+    if (card && hl.action) buttons.push(h('button.mini.primary.ov-act', { text: act[hl.action][0], 'data-action': hl.action, onclick: () => void act[hl.action!][1]() }));
+    if (card && f.phase === 'work') buttons.push(h('button.mini', { text: '✓ done', title: 'The work item is finished', onclick: () => void phaseDone(card) }));
+    if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.continueItem(card.id)) }));
+    const latest = o.latest;
     const now = h(
       'section.ov-now',
-      {},
+      { 'data-tone': hl.tone },
       h(
         'div.ov-now-head',
         {},
-        h('span.ov-label', { text: 'Now' }),
-        h('strong.ov-phase-name', { text: f.phase }),
-        o.waiting ? h('span.tag.wait', { text: 'waiting for you' }) : null,
-        live.length ? h('span.tag.live', { text: `${live.length} live session${live.length === 1 ? '' : 's'}` }) : null,
+        h('span.ov-dot'),
+        h('strong.ov-headline', { text: hl.text }),
+        live.length ? h('span.muted.small', { text: `${live.length} session${live.length === 1 ? '' : 's'}` }) : null,
+        h('span.spacer'),
+        h('span.next-actions', {}, buttons),
       ),
-      o.latest ? h('div.ov-latest', {}, h('span.muted.small', { text: `last: ${o.latest.date}${o.latest.topic ? ` · ${o.latest.topic}` : ''}` }), h('div', { text: o.latest.text })) : null,
-      o.next || nextButtons.length ? h('div.ov-next', {}, h('span.next-label', { text: o.next?.label ?? '' }), h('span.next-actions', {}, nextButtons)) : null,
-      o.handoff && (o.handoff.next || o.handoff.open)
+      latest
         ? h(
-            'div.ov-handoff',
-            {},
-            h('div.ov-sub', {}, 'From ', h('a', { href: '#', 'data-jump-doc': o.handoff.rel, 'data-jump-line': '0', text: 'handoff.md' })),
-            o.handoff.next ? h('div', {}, h('div.ov-sub2', { text: 'Next' }), sanitized(o.handoff.next)) : null,
-            o.handoff.open ? h('div', {}, h('div.ov-sub2', { text: 'Open questions' }), sanitized(o.handoff.open)) : null,
+            'div.ov-latest',
+            { title: [latest.date, latest.topic, latest.text].filter(Boolean).join(' · ') },
+            h('span.ov-date', { text: latest.date.replace(/^\d{4}-/, '') }),
+            latest.topic ? h('span.tag', { text: latest.topic }) : null,
+            h('span.ov-text', { text: latest.text }),
           )
         : null,
     );
 
-    // VIEW-2: the log as one timeline, newest first.
-    const timeline = o.log.length
-      ? h(
-          'ol.ov-log.ov-timeline',
-          {},
-          o.log
-            .slice()
-            .reverse()
-            .map((e) => h('li', {}, h('span.ov-date', { text: e.date }), e.topic ? h('span.tag', { text: e.topic }) : null, h('span.ov-text', { text: e.text || '·' }))),
-        )
-      : h('p.muted.small', { text: 'Nothing logged yet.' });
+    // ---- 2. the strip: spec, the agent's docs, my checks and my steps ----
+    const mark = { done: '✓', now: '●', todo: '○', wait: '◐' } as const;
+    const strip = h(
+      'ol.ov-strip',
+      {},
+      o.strip.map((st, i) => {
+        const inner = [
+          h('span.ov-mark', { text: mark[st.state] }),
+          h('span.ov-chip-label', { text: st.run ? `▶ ${st.label}` : st.label }),
+          st.note ? h('span.ov-chip-note', { text: st.note }) : null,
+          st.changed ? h('span.chg', { text: '●', title: 'changed since you last read it' }) : null,
+        ];
+        const cls = `chip st-${st.state} k-${st.kind}${st.changed ? ' changed' : ''}`;
+        let el: HTMLElement;
+        if (st.run && card) el = h('button', { class: cls, title: `Start ${st.run} in a new Claude tab`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.runStep(card.id, st.id)) }, inner);
+        else if (st.kind === 'checks') el = h('button', { class: cls, title: 'Your checklist (verify.md)', onclick: () => this.openSection('checks') }, inner);
+        else if (st.rel) el = h('button.doc-link', { class: cls, 'data-rel': st.rel, title: st.changed ? `${st.rel} · changed since you last read it` : `Open ${st.rel}`, onclick: () => void this.openDoc(st.rel!) }, inner);
+        else el = h('span', { class: cls, title: st.kind === 'spec' ? 'No spec.md yet' : st.label }, inner);
+        return h('li', {}, i ? h('span.ov-sep', { text: '›' }) : null, el);
+      }),
+    );
+    const stepsNote = o.stepsError ? h('p.small.warn', { text: `Your steps didn’t load: ${o.stepsError}` }) : null;
 
-    // What the work item is about. Without a spec the
-    // ticket stands in, and the view says so.
+    // ---- 3. drill down: folded, each remembers whether I keep it open ----
     const b = o.brief;
-    const fromLink = (rel: string) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text: rel.split('/').pop()! });
     const whatBody = b.summaryHtml ? sanitized(b.summaryHtml) : null;
     if (whatBody) whatBody.classList.add('ov-what-body');
     const what = h(
-      'section.ov-what',
+      'div.ov-what',
       { 'data-source': b.source },
       h(
         'div.ov-what-head',
         {},
-        h('span.ov-label', { text: 'What it is' }),
-        b.rel
-          ? h('span.ov-sub', {}, 'from ', fromLink(b.rel), b.source === 'spec' ? ` · ${b.requirements ?? 0} requirements` : '')
-          : null,
-        b.source === 'ticket' ? h('span.tag.nospec', { text: 'no spec written', title: 'Fine for items that skip the spec; the ticket stands in.' }) : null,
+        b.rel ? h('span.ov-sub', {}, 'from ', fromLink(b.rel), b.source === 'spec' ? ` · ${b.requirements ?? 0} requirements` : '') : null,
+        b.source === 'ticket' ? h('span.tag.nospec', { text: 'no spec written', title: 'The ticket stands in.' }) : null,
       ),
       whatBody,
       b.criteriaHtml ? h('div.ov-criteria', {}, h('div.ov-sub2', { text: 'Acceptance criteria' }), sanitized(b.criteriaHtml)) : null,
-      b.source === 'none' ? h('p.muted.small', { text: 'No spec.md and no ticket.md yet: the docs below and the log are all there is.' }) : null,
+      b.source === 'none' ? h('p.muted.small', { text: 'No spec.md and no ticket.md yet.' }) : null,
+    );
+
+    const addInput = h('input.ov-check-add', { type: 'text', placeholder: 'Add something to check before it’s done… (Enter)' }) as HTMLInputElement;
+    addInput.addEventListener('keydown', async (e) => {
+      if (e.key !== 'Enter' || !addInput.value.trim() || !this.item) return;
+      await api.addCheck(this.item, addInput.value);
+      addInput.value = '';
+      await this.openOverview(true);
+      this.content.querySelector<HTMLInputElement>('.ov-check-add')?.focus();
+    });
+    const checks = h(
+      'div.ov-checks',
+      {},
+      o.checks.length
+        ? h(
+            'ul.ov-checklist',
+            {},
+            o.checks.map((c) => {
+              const box = h('input', { type: 'checkbox', checked: c.done }) as HTMLInputElement;
+              box.addEventListener('change', async () => {
+                if (!this.item) return;
+                await api.toggleCheck(this.item, c.line, box.checked);
+                await this.openOverview(true);
+              });
+              return h('li', { class: c.done ? 'done' : '' }, h('label', {}, box, h('span', { text: c.text })));
+            }),
+          )
+        : h('p.muted.small', { text: 'Nothing yet. What you add goes into verify.md. The agent reads it and may tick off what it checked.' }),
+      addInput,
+      h(
+        'p.muted.small',
+        {},
+        'Steps like PR or review come from ',
+        h('a', { href: '#', text: 'your steps', title: o.stepsFile, onclick: (e: MouseEvent) => (e.preventDefault(), this.item && void api.editSteps(this.item)) }),
+        '.',
+      ),
+    );
+
+    const docs = o.gists.length
+      ? h(
+          'div.ov-docs',
+          {},
+          h(
+            'ul.ov-doclist',
+            {},
+            o.gists.map((g) => h('li', {}, this.docButton(g.rel, g.name.replace(/\.md$/i, '')), h('div.ov-gist', {}, h('span.ov-gist-title', { text: g.title }), g.gist ? h('span.muted', { text: g.gist }) : null))),
+          ),
+        )
+      : h('p.muted.small', { text: 'No docs yet.' });
+
+    const handoff =
+      o.handoff && (o.handoff.next || o.handoff.open)
+        ? h(
+            'div.ov-handoff',
+            {},
+            h('div.ov-sub', {}, 'From ', fromLink(o.handoff.rel)),
+            o.handoff.next ? h('div', {}, h('div.ov-sub2', { text: 'Next' }), sanitized(o.handoff.next)) : null,
+            o.handoff.open ? h('div', {}, h('div.ov-sub2', { text: 'Open questions' }), sanitized(o.handoff.open)) : null,
+          )
+        : null;
+
+    const taskRel = o.docs.find(isTask);
+    const timeline = h(
+      'div',
+      {},
+      o.log.length
+        ? h(
+            'ol.ov-log.ov-timeline',
+            {},
+            o.log
+              .slice()
+              .reverse()
+              .map((e) => h('li', {}, h('span.ov-date', { text: e.date }), e.topic ? h('span.tag', { text: e.topic }) : null, h('span.ov-text', { text: e.text || '·' }))),
+          )
+        : h('p.muted.small', { text: 'Nothing logged yet.' }),
+      taskRel ? h('p.muted.small', {}, fromLink(taskRel, 'task.md as written')) : null,
+    );
+
+    const nDone = o.checks.filter((c) => c.done).length;
+    this.content.replaceChildren(
+      h(
+        'div.ov',
+        {},
+        h('h1.ov-title', {}, h('span.key', { text: f.key }), ' ', f.title),
+        h('div.ov-meta', {}, h('span.ov-step', { text: f.phase }), f.branch ? h('span', { text: `${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
+        now,
+        strip,
+        stepsNote,
+        h(
+          'div.ov-secs',
+          {},
+          this.section('what', 'What it is', null, what),
+          this.section('checks', 'Checks', o.checks.length ? `${nDone}/${o.checks.length}` : null, checks),
+          this.section('docs', 'Docs', o.gists.length ? String(o.gists.length) : null, docs),
+          handoff ? this.section('handoff', 'Hand-off', null, handoff) : null,
+          this.section('log', 'Log', o.log.length ? String(o.log.length) : null, timeline),
+        ),
+      ),
     );
     if (whatBody) {
       // Long tickets fold; one click shows all.
@@ -435,41 +562,22 @@ export class Pane {
         whatBody.after(more);
       });
     }
+  }
 
-    const gists = o.gists;
-    const taskRel = o.docs.find(isTask);
-    this.content.replaceChildren(
-      h(
-        'div.ov',
-        {},
-        h('h1.ov-title', {}, h('span.key', { text: f.key }), ' ', f.title),
-        h('div.ov-meta', {}, f.branch ? h('span', { text: `branch ${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
-        what,
-        now,
-        gists.length
-          ? h(
-              'div.ov-docs',
-              {},
-              h('h2.ov-h', { text: 'Docs' }),
-              h(
-                'ul.ov-doclist',
-                {},
-                gists.map((g) =>
-                  h(
-                    'li',
-                    {},
-                    this.docButton(g.rel, g.name.replace(/\.md$/i, '')),
-                    h('div.ov-gist', {}, h('span.ov-gist-title', { text: g.title }), g.gist ? h('span.muted', { text: g.gist }) : null),
-                  ),
-                ),
-              ),
-            )
-          : null,
-        h('h2.ov-h', { text: 'Log' }),
-        timeline,
-        taskRel ? h('p.muted.small', {}, h('a', { href: '#', 'data-jump-doc': taskRel, 'data-jump-line': '0', text: 'task.md as written' })) : null,
-      ),
-    );
+  /** A folded part of the overview; whether I keep it open is remembered across items. */
+  private section(id: string, title: string, count: string | null, body: HTMLElement): HTMLElement {
+    const key = `cockpit.ov.open.${id}`;
+    const det = h('details.ov-sec', { 'data-sec': id }, h('summary', {}, h('span.ov-sec-title', { text: title }), count ? h('span.ov-sec-count', { text: count }) : null), body) as HTMLDetailsElement;
+    det.open = localStorage.getItem(key) === '1';
+    det.addEventListener('toggle', () => localStorage.setItem(key, det.open ? '1' : '0'));
+    return det;
+  }
+
+  private openSection(id: string): void {
+    const det = this.content.querySelector<HTMLDetailsElement>(`details.ov-sec[data-sec="${id}"]`);
+    if (!det) return;
+    det.open = true;
+    det.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
   private renderDoc(doc: OpenedDoc): void {
@@ -498,9 +606,7 @@ export class Pane {
       }
     }
     const note = marked > 0 ? h('p.changed-note', { text: `Changed since you last read it: ${marked} part${marked === 1 ? '' : 's'} highlighted.` }) : null;
-    const path = this.specMode
-      ? h('p.path', {}, h('span', { text: doc.rel }), this.sizeTag(doc))
-      : h('p.path', {}, h('a.back', { href: '#', 'data-back': '', title: 'Back to the overview', text: '← Overview' }), h('span', { text: ` · ${doc.rel}` }), this.sizeTag(doc));
+    const path = h('p.path', {}, h('a.back', { href: '#', 'data-back': '', title: 'Back to the overview', text: '← Overview' }), h('span', { text: ` · ${doc.rel}` }), this.sizeTag(doc));
     this.content.replaceChildren(...([path, note, meta, body].filter(Boolean) as HTMLElement[]));
   }
 
@@ -547,8 +653,7 @@ export class Pane {
       if (t.kind === 'anchor') this.content.querySelector(`#${CSS.escape(t.id)}`)?.scrollIntoView({ block: 'start' });
       else if (t.kind === 'external') void api.openExternal(t.url);
       else if (t.kind === 'doc') {
-        if (this.specMode && !isSpecDoc(t.rel)) toast('Other docs open from the overview once the spec is done.');
-        else void this.openDoc(t.rel);
+        void this.openDoc(t.rel);
       }
       else if (t.kind === 'file') this.openCode(t.rel, null);
       return;
@@ -572,20 +677,22 @@ export class Pane {
     const decision = autoOpen(rel, card?.key ?? null, this.lastInteraction, Date.now());
     if (decision === 'ignore') return;
     await this.refreshList();
-    if (this.specMode) {
-      // Only the spec is shown in the spec phase; other docs wait for the overview.
-      if (isSpecDoc(rel)) await this.openDoc(rel, rel === this.rel);
+    if (this.mode === 'diff') return;
+    if (this.specMode && isSpecDoc(rel)) {
+      // The spec comes into view as it is written, unless I'm reading something.
+      if (rel === this.rel || decision === 'show') await this.openDoc(rel, rel === this.rel);
+      else if (this.mode === 'overview') await this.openOverview(true);
       return;
     }
-    if (this.mode === 'diff') return;
     // task.md feeds the overview; it never pushes itself into view as a doc.
     if (isTask(rel) || /\/handoff\.md$/i.test(rel)) {
       if (this.mode === 'overview') await this.openOverview(true);
       else if (rel === this.rel) await this.openDoc(rel, true);
       return;
     }
-    if (decision === 'show' && rel !== this.rel) await this.openDoc(rel);
+    if (decision === 'show' && rel !== this.rel && !this.specMode) await this.openDoc(rel);
     else if (rel === this.rel) await this.openDoc(rel, true);
+    else if (this.mode === 'overview') await this.openOverview(true);
   }
 
   // ---------- comments (WS-8) ----------
@@ -815,61 +922,48 @@ export class Pane {
     const opened = keep ? new Set([...this.content.querySelectorAll<HTMLDetailsElement>('details.dfile[open]')].map((x) => x.dataset.path)) : new Set<string | undefined>();
     const explained = d.files.filter((f) => d.mentions[f.path]?.length);
     const loose = d.files.filter((f) => !d.mentions[f.path]?.length);
-    const layoutBtn = (l: 'inline' | 'side', text: string) =>
-      h('button', {
-        class: this.diffLayout === l ? 'active' : '',
-        text,
-        onclick: () => {
-          this.diffLayout = l;
-          void this.renderDiff(true);
-        },
-      });
     const scope = diffScope(d.base, d.ahead, d.scope);
-    const scopeBtn = (s: DiffScope, text: string, title: string) =>
-      h('button', {
-        class: d.scope === s ? 'active' : '',
-        text,
-        title,
-        'data-scope': s,
-        onclick: () => {
-          this.diffWant = s;
-          void this.renderDiff();
-        },
-      });
-    // The two views only differ when something is uncommitted and the branch has commits of its own.
-    const scopes =
+    // The two scopes only differ when something is uncommitted and the branch has commits of its own.
+    const scopeBtn = (sc: DiffScope, text: string) =>
+      h('button', { class: d.scope === sc ? 'active' : '', text, title: sc === 'next' ? 'Only what isn’t committed yet: what the commit takes' : `Everything on the branch vs ${d.base}`, 'data-scope': sc, onclick: () => ((this.diffWant = sc), void this.renderDiff()) });
+    const scopeEl =
       d.pending > 0 && d.ahead > 0
-        ? h('span.seg-group', {}, scopeBtn('next', 'next commit', 'Only what isn’t committed yet: what the commit takes'), scopeBtn('branch', 'whole branch', `Everything on the branch vs ${d.base}`))
+        ? h('span.seg-group', { title: scope.detail }, scopeBtn('next', 'Next commit'), scopeBtn('branch', 'Whole branch'))
         : null;
+    const layout = h('button.diff-layout', {
+      text: this.diffLayout === 'side' ? '⇆ split' : '≡ inline',
+      title: this.diffLayout === 'side' ? 'Side by side · click for inline' : 'Inline · click for side by side',
+      onclick: () => ((this.diffLayout = this.diffLayout === 'side' ? 'inline' : 'side'), void this.renderDiff(true)),
+    });
     const bar = h(
       'div.diff-bar',
       {},
-      h('strong.diff-scope', { text: scope.title }),
-      h('span', { text: ` · ${d.files.length} file${d.files.length === 1 ? '' : 's'}` }),
-      d.files.length ? h('span.muted', { text: ` · ${explained.length} in the docs, ${loose.length} not` }) : null,
-      d.files.length ? h('span.dviewed-count', { text: ` · ${nViewed} of ${d.files.length} viewed` }) : null,
+      scopeEl ?? h('strong.diff-scope', { text: scope.title, title: scope.detail }),
+      d.files.length ? h('span.diff-count', { text: `${d.files.length} file${d.files.length === 1 ? '' : 's'}` }) : null,
+      d.files.length ? h('span.dviewed-count', { text: `${nViewed}/${d.files.length} viewed` }) : null,
       h('span.spacer'),
-      scopes,
-      layoutBtn('inline', 'inline'),
-      layoutBtn('side', 'side by side'),
+      d.files.length ? layout : null,
     );
     const group = (title: string, hint: string, files: DiffFile[], cls: string) =>
       files.length
         ? [
-            h('div.dgroup', { class: cls }, h('strong', { text: `${title} · ${files.length}` }), h('span.muted.small', { text: hint })),
+            h('div.dgroup', { class: cls, title: hint }, h('strong', { text: `${title} · ${files.length}` })),
             // A viewed file stays folded, so what's left to look at stands out.
             ...files.map((f) => this.renderDiffFile(f, opened.has(f.path) && !viewed[f.path], d.mentions[f.path] ?? [], !!viewed[f.path], d.scope)),
           ]
         : [];
     this.content.replaceChildren(
-      ...(d.pending > 0 ? [this.commitBox(item, d.pending)] : []),
       bar,
-      h('p.diff-scope-detail.muted.small', { text: scope.detail }),
-      ...(d.note ? [h('p.muted', { text: d.note })] : []),
+      ...(d.pending > 0 ? [this.commitBox(item, d.pending)] : []),
+      ...(d.note ? [h('p.muted.small', { text: d.note })] : []),
       ...(d.files.length === 0 ? [h('p.empty', { text: d.ahead > 0 ? 'No changes.' : 'Nothing uncommitted: the working tree matches the last commit.' })] : []),
-      ...group('Explained in the docs', 'each file with what the docs say about it, or the test that covers it', explained, 'g-docs'),
-      ...group('Not in any doc', 'changes no doc of this work item talks about: worth a look', loose, 'g-loose'),
-      h('p.muted.small', { text: 'Click a line number to open it in the editor, 💬 to comment on the line.' }),
+      // Only split by docs when both kinds are there; one kind needs no heading.
+      ...(explained.length && loose.length
+        ? [
+            ...group('In the docs', 'Each file with what the docs say about it, or the test that covers it', explained, 'g-docs'),
+            ...group('Not in any doc', 'No doc of this work item talks about these: worth a look', loose, 'g-loose'),
+          ]
+        : d.files.map((f) => this.renderDiffFile(f, opened.has(f.path) && !viewed[f.path], d.mentions[f.path] ?? [], !!viewed[f.path], d.scope))),
     );
     this.scroll.scrollTop = top;
   }
@@ -929,13 +1023,13 @@ export class Pane {
       const info = h('span.muted.small');
       const head = h('strong');
       const commitBtn = h('button.primary', { text: 'Commit' });
-      const redraftBtn = h('button', { text: 'Draft again', title: 'Ask Claude for a new message from the current changes' });
-      const el = h('section.commit-box', {}, h('div.row', {}, head, h('span.spacer'), info), msg, h('div.row', {}, h('span.muted.small', { text: 'Review the diff below, then commit. Ticking files is optional.' }), h('span.spacer'), redraftBtn, commitBtn));
+      const redraftBtn = h('button.link', { text: '↻ redraft', title: 'Ask Claude for a new message from the current changes' });
+      const el = h('section.commit-box', {}, h('div.row', {}, head, info, h('span.spacer'), redraftBtn, commitBtn), msg);
       const box = { el, msg, head, info, edited: false };
       c = box;
       msg.addEventListener('input', () => (box.edited = true));
       const draft = async (redraft: boolean) => {
-        info.textContent = 'Claude is drafting the message…';
+        info.textContent = 'drafting…';
         redraftBtn.setAttribute('disabled', '');
         const r = await api.commitDraft(item, redraft);
         redraftBtn.removeAttribute('disabled');
@@ -943,7 +1037,7 @@ export class Pane {
           msg.value = r.message;
           box.edited = false;
         }
-        info.textContent = r.error ?? (r.stale ? 'The changes moved on since this draft.' : 'Drafted by Claude · edit as you like');
+        info.textContent = r.error ?? (r.stale ? 'changes moved on since this draft' : 'drafted by Claude');
       };
       redraftBtn.addEventListener('click', () => void draft(true));
       commitBtn.addEventListener('click', async () => {
@@ -962,7 +1056,7 @@ export class Pane {
       this.commits.set(item, box);
       void draft(false);
     }
-    c.head.textContent = `Proposed commit · ${files} file${files === 1 ? '' : 's'}`;
+    c.head.textContent = `Commit ${files} file${files === 1 ? '' : 's'}`;
     return c.el;
   }
 
@@ -984,20 +1078,22 @@ export class Pane {
     // A click on the tick only ticks: it doesn't fold or unfold the file.
     viewedBox.addEventListener('click', (e) => e.stopPropagation());
     viewedBox.addEventListener('change', () => this.setViewed(f, scope, viewedBox.checked));
+    const slash = f.path.lastIndexOf('/');
     const head = h(
       'summary',
       {},
       h(
         'div.drow',
         {},
-        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, viewedBox, ' viewed'),
-        h('span.dpath', { text: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path }),
-        docs.length ? h('span.ddocs', {}, docs.map((x) => h('span.tag.doc', { text: x }))) : null,
-        h('span.dstat', {}, h('span.add', { text: `+${adds}` }), ' ', h('span.del', { text: `−${dels}` })),
+        h('span.dchev', { text: '›' }),
+        h('span.dpath', { title: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path }, f.oldPath ? h('span.ddir', { text: `${f.oldPath} → ` }) : null, h('span.ddir', { text: f.path.slice(0, slash + 1) }), h('span.dname', { text: f.path.slice(slash + 1) })),
         f.status !== 'modified' ? h('span.tag', { text: f.status }) : null,
-        f.status !== 'deleted' ? h('button.mini.dopen', { text: 'open ↗', title: `Open in the editor${firstNew ? ` at line ${firstNew}` : ''}`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '' }) : null,
+        h('span.dstat', {}, h('span.add', { text: `+${adds}` }), ' ', h('span.del', { text: `−${dels}` })),
+        h('span.spacer'),
+        f.status !== 'deleted' ? h('button.icon.dopen', { text: '↗', title: `Open in the editor${firstNew ? ` at line ${firstNew}` : ''}`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '' }) : null,
+        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, viewedBox),
       ),
-      why.length ? h('div.dwhy', { text: why.join(' · ') }) : null,
+      why.length || docs.length ? h('div.dwhy', {}, docs.length ? h('span.ddocs', { text: docs.join(', ') }) : null, why.length ? h('span', { text: `${docs.length ? ' · ' : ''}${why.join(' · ')}` }) : null) : null,
     );
     const num = (l: DiffLine | null, side: 'old' | 'new') => {
       const no = l ? (side === 'old' ? l.oldNo : l.newNo) : null;

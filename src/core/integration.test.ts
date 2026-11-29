@@ -320,7 +320,7 @@ describe('store', () => {
     const task = readFileSync(file, 'utf8');
     expect(task).toContain('spec · draft written · waiting for my ok');
     expect(task).toMatch(/phase: work/);
-    expect(task.indexOf('draft written')).toBeLessThan(task.indexOf('spec · ok → work'));
+    expect(task.indexOf('draft written')).toBeLessThan(task.indexOf('spec · approved → work'));
     store.close();
   });
 
@@ -339,7 +339,7 @@ describe('store', () => {
     expect(await store.phaseDone(id)).toBe(true);
     expect(item().phase).toBe('work');
     expect(item().next).toEqual({ kind: 'prompt', phase: 'work', command: 'Work on SHOP-10: build it from .work/SHOP-10/spec.md.', label: 'work: up to the agent' });
-    expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/phase: work[\s\S]*· spec · ok → work/);
+    expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/phase: work[\s\S]*· spec · approved → work/);
 
     // Nothing but spec.md (and the ticket and task.md) in the folder: done still works.
     expect(await store.phaseDone(id)).toBe(true);

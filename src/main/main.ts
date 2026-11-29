@@ -22,6 +22,7 @@ import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
 import { Store } from '../core/store';
 import { cockpitMd } from '../core/flow';
+import { addCheck, buildStrip, CHECKS_FILE, DEFAULT_STEPS_YAML, headline, parseChecks, parseSteps, STEPS_FILE, toggleCheck, type StepDef } from '../core/steps';
 import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
@@ -387,6 +388,27 @@ async function itemDocs(item: string): Promise<Array<{ rel: string; md: string; 
   return [...orderDocs(docs), ...task].map(({ rel, md, changed }) => ({ rel, md, changed }));
 }
 
+/** verify.md as I edit it from the overview: what I wrote myself counts as read. */
+async function writeChecks(item: string, abs: string, md: string): Promise<void> {
+  await writeFile(abs, md);
+  readState[readStateKey(abs)] = md;
+  await nodeFs.writeFile(readStateFile, JSON.stringify(readState));
+  await refreshUnread(item);
+}
+
+/** My own steps: <repo>/.work/steps.yaml when it exists, else the data folder's. A broken file shows its error. */
+async function ownSteps(repo: string): Promise<{ steps: StepDef[]; error: string | null; file: string }> {
+  for (const file of [path.join(repo, '.work', STEPS_FILE), path.join(dataDir, STEPS_FILE)]) {
+    const text = await nodeFs.readFile(file);
+    if (text === null) continue;
+    const r = parseSteps(text);
+    return r.ok ? { steps: r.steps, error: null, file } : { steps: [], error: `${path.basename(path.dirname(file))}/${STEPS_FILE}: ${r.error}`, file };
+  }
+  // Not written yet (first start): the defaults.
+  const d = parseSteps(DEFAULT_STEPS_YAML);
+  return { steps: d.ok ? d.steps : [], error: null, file: path.join(dataDir, STEPS_FILE) };
+}
+
 async function overview(item: string): Promise<OverviewView | null> {
   const st = store.item(item);
   if (!st) return null;
@@ -396,6 +418,12 @@ async function overview(item: string): Promise<OverviewView | null> {
   const html = (md: string | null) => (md ? renderDoc(md).html : null);
   const card = store.view(ownTabs()).items.find((c) => c.id === item);
   const brief = buildBrief(docs.map((d) => ({ name: d.rel.split('/').pop()!, md: d.md })));
+  const own = await ownSteps(st.ref.repo);
+  const checksDoc = docs.find((d) => d.rel.split('/').pop()!.toLowerCase() === CHECKS_FILE);
+  const checks = checksDoc ? parseChecks(checksDoc.md) : [];
+  const sessions = card?.sessions ?? [];
+  const named = docs.filter((d) => !/\/task\.md$/i.test(d.rel));
+  const hasSpec = named.some((d) => /\/spec\.md$/i.test(d.rel));
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -410,7 +438,12 @@ async function overview(item: string): Promise<OverviewView | null> {
       criteriaHtml: brief.criteria.length ? html(brief.criteria.map((c) => `- ${c}`).join('\n')) : null,
       requirements: brief.requirements,
     },
-    gists: docs.filter((d) => !/\/task\.md$/i.test(d.rel)).map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
+    gists: named.map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
+    strip: buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working: sessions.some((x) => x.status === 'working') }),
+    headline: headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting }),
+    checks,
+    stepsError: own.error,
+    stepsFile: own.file,
   };
 }
 
@@ -450,6 +483,8 @@ async function installCli(): Promise<void> {
     await copyFile(path.join(__dirname, 'cockpit-cli.js'), path.join(dataDir, 'cockpit-cli.js'));
     const md = await readFile(path.join(__dirname, 'cockpit.md'), 'utf8');
     await writeFile(path.join(dataDir, 'cockpit.md'), cockpitMd(md, dataDir));
+    // My own steps start from the defaults; after that the file is mine.
+    if (!existsSync(path.join(dataDir, STEPS_FILE))) await writeFile(path.join(dataDir, STEPS_FILE), DEFAULT_STEPS_YAML);
   } catch {
     /* not built (dev without build) */
   }
@@ -553,6 +588,31 @@ function registerIpc(): void {
     return openClaude({ cwd: st.ref.repo, prompt: cmd, item, phase: st.front.phase });
   });
   handle('phaseDone', (item: string, note?: string) => store.phaseDone(item, note));
+  // COCKPIT-7: my own steps run only when I press them.
+  handle('runStep', async (item: string, id: string) => {
+    const st = store.item(item);
+    if (!st) return null;
+    const step = (await ownSteps(st.ref.repo)).steps.find((s) => s.id === id);
+    if (!step) return null;
+    await store.log(item, `${step.id} · started`);
+    return openClaude({ cwd: st.ref.repo, prompt: step.run.replace(/\{KEY\}/g, st.ref.key), item, phase: st.front.phase });
+  });
+  handle('addCheck', async (item: string, text: string) => {
+    const abs = itemRepoPath(item, `.work/${store.item(item)?.ref.key}/${CHECKS_FILE}`);
+    if (!abs) return;
+    await writeChecks(item, abs, addCheck(await nodeFs.readFile(abs), String(text ?? '')));
+  });
+  handle('toggleCheck', async (item: string, line: number, done: boolean) => {
+    const abs = itemRepoPath(item, `.work/${store.item(item)?.ref.key}/${CHECKS_FILE}`);
+    const md = abs ? await nodeFs.readFile(abs) : null;
+    if (abs && md !== null) await writeChecks(item, abs, toggleCheck(md, Number(line), !!done));
+  });
+  handle('editSteps', async (item: string) => {
+    const st = store.item(item);
+    const file = (await ownSteps(st?.ref.repo ?? dataDir)).file;
+    if (!existsSync(file)) await writeFile(file, DEFAULT_STEPS_YAML);
+    await shell.openPath(file);
+  });
   handle('moveTo', (item: string, phase: string, note?: string) => store.moveTo(item, phase, note));
   handle('moveCard', (card: string, lane) => store.moveCard(card, lane));
   handle('attach', (s: string, item: string) => store.attach(s, item));

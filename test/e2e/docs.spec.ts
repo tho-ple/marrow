@@ -12,10 +12,9 @@ test('docs render with code and Mermaid, and update when the file changes', asyn
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
   await card(page, 'K-1').locator('button[title="Docs"]').click();
-  // In the spec phase the pane is the spec and nothing else: no overview, no diff.
-  await expect(page.locator('.pane-spec')).toBeVisible();
-  await expect(page.locator('.pane-overview')).toBeHidden();
-  await expect(page.locator('.pane-diff')).toBeHidden();
+  // In the spec phase the pane opens on the spec; the overview stays one click away (COCKPIT-7).
+  await expect(page.locator('.pane-spec.active')).toBeVisible();
+  await expect(page.locator('.pane-overview')).toBeVisible();
   const content = page.locator('.pane-content');
   await expect(content.locator('pre.code .hljs-keyword').first()).toHaveText('const');
   await expect(content.locator('pre.mermaid svg')).toHaveCount(1);
@@ -37,7 +36,7 @@ test('the pane shows the doc size, and no budget or warning for any doc (DROP-1)
   await expect(size).not.toContainText('budget');
 });
 
-test('once the spec is done the pane switches to the overview, with Overview and Changes as its only tabs', async () => {
+test('once the spec is approved the pane switches to the overview, with Overview and Changes as its only tabs', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC, 'testplan.md': '# Test plan\n' } }] });
   const { page } = c;
   await card(page, 'K-1').locator('button[title="Docs"]').click();
@@ -48,7 +47,7 @@ test('once the spec is done the pane switches to the overview, with Overview and
   await expect(page.locator('.pane-spec')).toBeHidden();
   await expect(page.locator('.pane-head button:not(.hidden)')).toHaveCount(2);
   // Docs open from the overview, and lead back to it.
-  await page.click('.ov-docs .doc-link:has-text("testplan")');
+  await page.click('.ov-strip .doc-link:has-text("testplan")');
   await expect(page.locator('.pane-content .path')).toContainText('testplan.md');
   await page.click('.pane-content a.back');
   await expect(page.locator('.pane-overview.active')).toBeVisible();
@@ -84,10 +83,10 @@ test('a doc a step writes opens by itself; comments collect and go to the sessio
 
   // Read the spec once (from the overview), then go back to the test plan.
   await page.click('.pane-content a.back');
-  await page.click('.ov-docs .doc-link:has-text("spec")');
+  await page.click('.ov-strip .doc-link:has-text("spec")');
   await expect(page.locator('.pane-content')).toContainText('Second paragraph about closing.');
   await page.click('.pane-content a.back');
-  await page.click('.ov-docs .doc-link:has-text("testplan")');
+  await page.click('.ov-strip .doc-link:has-text("testplan")');
 
   // Changed while I read: no jump; the overview marks it.
   await page.locator('.pane-content').click();
@@ -95,10 +94,10 @@ test('a doc a step writes opens by itself; comments collect and go to the sessio
   await page.waitForTimeout(800);
   await expect(page.locator('.pane-content .path')).toContainText('testplan.md');
   await page.click('.pane-content a.back');
-  await expect(page.locator('.ov-docs .doc-link.changed', { hasText: 'spec' })).toHaveCount(1);
+  await expect(page.locator('.ov-strip .doc-link.changed', { hasText: 'spec' })).toHaveCount(1);
 
   // Open it: the changed block is highlighted.
-  await page.click('.ov-docs .doc-link:has-text("spec")');
+  await page.click('.ov-strip .doc-link:has-text("spec")');
   await expect(page.locator('.markdown .changed')).toHaveText('Changed paragraph about closing.');
 
   const select = async (text: string) => {

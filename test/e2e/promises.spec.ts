@@ -63,7 +63,7 @@ test('no request leaves the PC: every screen with a recording proxy sees nothing
     });
     const { page } = c;
     await card(page, 'K-1').locator('button[title="Docs"]').click();
-    await page.click('.ov-docs .doc-link:has-text("spec")');
+    await page.click('.ov-strip .doc-link:has-text("spec")');
     await expect(page.locator('.pane-content pre.mermaid svg')).toHaveCount(1);
     await page.click('.pane-diff');
     await expect(page.locator('.diff-bar, .pane-content .muted').first()).toBeVisible();

@@ -14,6 +14,7 @@ const invokeNames = [
   'intake', 'scanExisting', 'addExisting', 'logNote', 'clipboardRead', 'clipboardWrite',
   'paneDocs', 'readDoc', 'markRead', 'why', 'diff', 'openExternal', 'showFile',
   'overview', 'resolveRefs', 'openInEditor', 'editorName', 'commitDraft', 'commit',
+  'runStep', 'addCheck', 'toggleCheck', 'editSteps',
 ] as const;
 
 const api: Record<string, unknown> = Object.fromEntries(invokeNames.map((n) => [n, call(n)]));

@@ -547,7 +547,7 @@ export class Store {
     return true;
   }
 
-  /** FLOW-2, FLOW-3: spec ok → work, done → done. Nothing checks the move. */
+  /** FLOW-2, FLOW-3: spec approved → work, done → done. Nothing checks the move. */
   phaseDone(item: string, note?: string): Promise<boolean> {
     const st = this.items.get(item);
     if (!st) return Promise.resolve(false);

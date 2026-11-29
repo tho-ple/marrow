@@ -11,10 +11,10 @@ describe('spec → work → done', () => {
   });
 
   it('spec ok moves to work, done moves to done, and nothing comes after (FLOW-2, FLOW-3)', () => {
-    expect(phaseDone('spec')).toEqual({ phase: 'work', what: 'spec · ok → work' });
+    expect(phaseDone('spec')).toEqual({ phase: 'work', what: 'spec · approved → work' });
     expect(phaseDone('work')).toEqual({ phase: 'done', what: 'work · done' });
     expect(phaseDone('done')).toBeNull();
-    expect([doneLabel('spec'), doneLabel('work')]).toEqual(['spec ok', 'done']);
+    expect([doneLabel('spec'), doneLabel('work')]).toEqual(['approve spec', 'done']);
     expect(moveTo('build', 'spec')).toEqual({ phase: 'spec', what: 'work → spec (moved)' });
     expect(moveTo('spec', 'testplan')).toBeNull();
   });

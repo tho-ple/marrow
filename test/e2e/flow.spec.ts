@@ -12,7 +12,7 @@ test('a new item offers /spec and nothing else; start runs it in the repo with t
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'spec' }] });
   const { page } = c;
   await expect(card(page, 'K-1').locator('.next-label')).toHaveText('next: /spec');
-  await expect(card(page, 'K-1').locator('.next-actions button')).toHaveText(['start', '✓ spec ok', 'park']);
+  await expect(card(page, 'K-1').locator('.next-actions button')).toHaveText(['start /spec', '✓ approve spec', 'park']);
   await card(page, 'K-1').locator('button:has-text("start")').click();
   const tab = await activeView(page);
   await waitForText(page, tab, 'stub got: /spec K-1');
@@ -28,11 +28,11 @@ test('spec ok is one click and logged; start then opens a plain work prompt, no 
   const { page } = c;
   const task = () => readFileSync(path.join(c.projects, 'shop', '.work', 'K-1', 'task.md'), 'utf8');
 
-  await card(page, 'K-1').locator('button:has-text("spec ok")').click();
+  await card(page, 'K-1').locator('button:has-text("approve spec")').click();
   await expect(card(page, 'K-1').locator('.phase')).toHaveText('work');
   expect(task()).toMatch(/phase: work/);
-  expect(task()).toMatch(/- \d{4}-\d\d-\d\d \d\d:\d\d · spec · ok → work\n/);
-  await expect(page.locator('.toast', { hasText: 'K-1: spec ok → work.' })).toHaveCount(1);
+  expect(task()).toMatch(/- \d{4}-\d\d-\d\d \d\d:\d\d · spec · approved → work\n/);
+  await expect(page.locator('.toast', { hasText: 'K-1: spec approved → work.' })).toHaveCount(1);
   await page.fill('.toast input.note', 'spec approved');
   await page.keyboard.press('Enter');
   await expect.poll(task).toMatch(/work · note · spec approved/);
@@ -52,7 +52,7 @@ test('spec ok is one click and logged; start then opens a plain work prompt, no 
   // Closing a work session offers done, nothing else.
   await expect(page.locator('.toast', { hasText: 'K-1: done?' })).toHaveCount(1);
 
-  await page.locator('.item[data-key="K-1"] button[title="Details: steps and log"]').click();
+  await page.locator('.item[data-key="K-1"] button[title="Details: sessions, move to a step, log"]').click();
   await expect(page.locator('.steps li.closed .s-name')).toHaveText(WORK_PROMPT);
   await page.keyboard.press('Escape');
 
@@ -69,7 +69,7 @@ test('done needs only the spec; a session from the spec step closing does not as
   await waitForText(page, tab, 'stub got: /spec K-1');
   await page.click('.tab.board-tab');
   // The card moves on while the spec session is still open.
-  await card(page, 'K-1').locator('button:has-text("spec ok")').click();
+  await card(page, 'K-1').locator('button:has-text("approve spec")').click();
   await expect(card(page, 'K-1').locator('.phase')).toHaveText('work');
   await page.keyboard.press('Escape');
 

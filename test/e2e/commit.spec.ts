@@ -42,10 +42,10 @@ test('a step that leaves code changed proposes a commit; I tick what I viewed an
 
   // The diff shows the next commit, with Claude's draft (fences cleaned off).
   const box = page.locator('.commit-box');
-  await expect(box.locator('strong')).toHaveText('Proposed commit · 2 files');
+  await expect(box.locator('strong')).toHaveText('Commit 2 files');
   await expect(box.locator('textarea')).toHaveValue('Add the export button\n\nOrders can be downloaded as CSV.', { timeout: 15_000 });
   await expect(page.locator('.diff-scope')).toHaveText('Next commit');
-  await expect(page.locator('.dviewed-count')).toHaveText(' · 0 of 2 viewed');
+  await expect(page.locator('.dviewed-count')).toHaveText('0/2 viewed');
 
   // Ticking a file folds it away; a change to it brings it back.
   const orders = page.locator('details.dfile[data-path="src/orders.ts"]');
@@ -54,9 +54,9 @@ test('a step that leaves code changed proposes a commit; I tick what I viewed an
   await orders.locator('.dviewed input').check();
   await expect(page.locator('details.dfile[data-path="src/orders.ts"].viewed')).toHaveCount(1);
   await expect(page.locator('details.dfile[data-path="src/orders.ts"]')).not.toHaveAttribute('open', '');
-  await expect(page.locator('.dviewed-count')).toHaveText(' · 1 of 2 viewed');
+  await expect(page.locator('.dviewed-count')).toHaveText('1/2 viewed');
   writeFileSync(path.join(repo, 'src', 'orders.ts'), 'export const orders = [];\nexport const toCsv = () => "a,b";\n');
-  await expect(page.locator('.dviewed-count')).toHaveText(' · 0 of 2 viewed', { timeout: 10_000 });
+  await expect(page.locator('.dviewed-count')).toHaveText('0/2 viewed', { timeout: 10_000 });
   await page.locator('details.dfile[data-path="src/orders.ts"] .dviewed input').check();
 
   // export.ts stays unticked: the commit doesn't wait for ticks.

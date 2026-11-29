@@ -67,8 +67,10 @@ test('the overview shows where the work item is, and code in docs and the diff o
 
   await card(page, 'K-1').locator('button[title="Docs"]').click();
   await expect(page.locator('.pane-overview.active')).toHaveCount(1);
-  await expect(page.locator('.ov-now .ov-phase-name')).toHaveText('work');
-  await expect(page.locator('.ov-now .tag.wait')).toHaveCount(1);
+  await expect(page.locator('.ov-meta .ov-step')).toHaveText('work');
+  // COCKPIT-7: the headline says it's my turn: docs I haven't read.
+  await expect(page.locator('.ov-now[data-tone="you"] .ov-headline')).toHaveText('New docs to review');
+  await expect(page.locator('.ov-strip .chip')).toHaveText(['✓specapproved●', '✓debrief●', '✓testplan●', '○▶ validate', '○▶ review', '○▶ open PR']);
   // VIEW-2: one timeline, newest first, no grouping by phase.
   await expect(page.locator('.ov-phase')).toHaveCount(0);
   await expect(page.locator('.ov-timeline li .ov-text')).toHaveText(['built, waiting for my manual checks', 'passed', 'intake']);
@@ -76,7 +78,7 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect(page.locator('.ov-what[data-source="spec"] .ov-what-head')).toContainText('from spec.md · 1 requirements');
   await expect(page.locator('.ov-doclist .ov-gist-title', { hasText: 'Debrief' })).toHaveCount(1);
 
-  await page.click('.ov-docs .doc-link:has-text("debrief")');
+  await page.click('.ov-strip .doc-link:has-text("debrief")');
   await page.click('a.coderef:has-text("src/export.ts › exportCsv")');
   await expect.poll(() => editorCalls(calls)).toEqual([{ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 1 }]);
 
@@ -125,6 +127,7 @@ test('without a spec, the overview says what the work item is from its ticket, a
   await expect(what.locator('.ov-what-body')).toHaveText('Move the date helpers into one file.');
   await expect(what.locator('.ov-criteria li')).toHaveText(['One import for all date helpers', 'No behaviour change']);
   await expect(page.locator('.ov-doclist li', { hasText: 'Where the helpers are' })).toContainText('Three copies: orders, invoices and export.');
+  await page.click('details.ov-sec[data-sec="what"] > summary');
   await page.click('.ov-what-head a:has-text("ticket.md")');
   await expect(page.locator('.pane-doc .markdown h1, .markdown h1').first()).toContainText('K-2: Tidy helpers');
 });
@@ -180,7 +183,7 @@ test('the overview lists what the agent wrote oldest first, marks what I have no
 
   // Reading every doc as it is now: nothing unread, the session goes back to Idle.
   for (const name of ['spec', 'zz-notes', 'plan']) {
-    await page.click(`.ov-doclist .doc-link[data-rel$="/${name}.md"]`);
+    await page.click(`.ov-strip .doc-link[data-rel$="/${name}.md"]`);
     await expect(page.locator('.pane-content .path')).toContainText(`${name}.md`);
     await page.click('a.back');
   }
@@ -191,4 +194,39 @@ test('the overview lists what the agent wrote oldest first, marks what I have no
   // The agent changes one: marked again, back in In review.
   writeFileSync(path.join(dir, 'plan.md'), '# Plan\n\nFour steps.\n');
   await expect(lane('In review').locator('.card[data-key="K-5"]')).toHaveCount(1, { timeout: 10_000 });
+});
+
+test('opening a work item shows where it stands and starts nothing; my checks and my own steps sit in the strip (COCKPIT-7)', async () => {
+  c = await launch({ items: [{ key: 'K-7', repo: 'shop', phase: 'work', docs: { 'spec.md': '# Spec\n\nThe target.\n' } }] });
+  const { page } = c;
+  const dir = path.join(c.projects, 'shop', '.work', 'K-7');
+  await page.waitForTimeout(50);
+  writeFileSync(path.join(dir, 'design.md'), '# Design\n\nOne module.\n');
+  await page.waitForTimeout(50);
+  writeFileSync(path.join(dir, 'tasks.md'), '# Tasks\n\n1. Build it.\n');
+
+  // A click on the card opens the overview: no Claude tab, no prompt.
+  await card(page, 'K-7').locator('.title').click();
+  await expect(page.locator('.pane-overview.active')).toBeVisible();
+  await expect(page.locator('#work-view')).toHaveClass(/docs-only/);
+  await expect(page.locator('.ov-strip .chip .ov-chip-label')).toHaveText(['spec', 'design', 'tasks', '▶ validate', '▶ review', '▶ open PR']);
+  await page.waitForTimeout(500);
+  expect(c.prompts()).toEqual([]);
+
+  // My checklist: added and ticked from the overview, kept in verify.md.
+  await page.click('details.ov-sec[data-sec="checks"] > summary');
+  await page.fill('.ov-check-add', 'export opens in Excel');
+  await page.press('.ov-check-add', 'Enter');
+  await expect(page.locator('.ov-strip .k-checks')).toHaveText('○checks0/1');
+  expect(readFileSync(path.join(dir, 'verify.md'), 'utf8')).toContain('- [ ] export opens in Excel');
+  await page.locator('.ov-checklist input[type=checkbox]').check();
+  await expect(page.locator('.ov-strip .k-checks')).toHaveText('✓checks1/1');
+  expect(readFileSync(path.join(dir, 'verify.md'), 'utf8')).toContain('- [x] export opens in Excel');
+  // verify.md is mine: writing it doesn't count as a doc to review.
+  await expect(page.locator('.ov-strip .chip.changed')).toHaveCount(3);
+
+  // An own step runs only when I press it.
+  await page.click('.ov-strip .k-own:has-text("open PR")');
+  await expect.poll(() => c.prompts().map((p) => p.prompt)).toEqual(['/open-pr K-7']);
+  expect(readFileSync(path.join(dir, 'task.md'), 'utf8')).toMatch(/· pr · started\n/);
 });
