@@ -211,6 +211,8 @@ export interface CockpitApi {
 
   // work items
   startStep(item: string, prompt?: string): Promise<TabInfo | null>;
+  /** TICK-2: create .work/<KEY>/ticket.md if missing and open it in the editor. */
+  addTicket(item: string): Promise<void>;
   phaseDone(item: string, note?: string): Promise<boolean>;
   moveTo(item: string, phase: string, note?: string): Promise<boolean>;
   moveCard(card: string, lane: Lane): Promise<void>;

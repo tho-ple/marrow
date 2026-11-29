@@ -271,11 +271,13 @@ function nextLine(item: ItemView): HTMLElement | null {
   const n = item.next;
   if (!n) return null;
   const buttons: HTMLElement[] = [];
-  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: n.kind === 'skill' ? 'start /spec' : 'start session', title: `New Claude tab in ${item.folder}: ${n.command}`, onclick: stop(async () => actions.opened(await api.startStep(item.id))) }));
+  // TICK-1: without ticket text the card asks for one; /spec isn't offered.
+  if (n.kind === 'ticket') buttons.push(h('button.mini.primary', { text: 'add ticket', title: `Write .work/${item.key}/ticket.md in your editor; then /spec can start`, onclick: stop(() => api.addTicket(item.id)) }));
+  else if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: n.kind === 'skill' ? 'start /spec' : 'start session', title: `New Claude tab in ${item.folder}: ${n.command}`, onclick: stop(async () => actions.opened(await api.startStep(item.id))) }));
   if (n.kind !== 'done') buttons.push(h('button.mini', { text: `✓ ${doneLabel(item.phase)}`, title: n.kind === 'skill' ? 'The spec is agreed: the agent may build it. Nothing starts on its own (one click; you can add a note after)' : 'The work is finished (one click; you can add a note after)', onclick: stop(() => phaseDone(item)) }));
   if (n.kind === 'done') buttons.push(h('button.mini.primary', { text: 'archive', onclick: stop(() => archiveCard(item)) }));
   if (item.hasHandoff && n.kind !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${item.key}`, onclick: stop(async () => actions.opened(await api.continueItem(item.id))) }));
-  return h('div.next', {}, h('span.next-label', { text: n.label, title: n.kind === 'done' ? n.label : n.command }), h('span.next-actions', {}, buttons));
+  return h('div.next', {}, h('span.next-label', { text: n.label, title: 'command' in n ? n.command : n.label }), h('span.next-actions', {}, buttons));
 }
 
 export async function phaseDone(card: Pick<ItemView, 'id' | 'key' | 'phase' | 'phases'>): Promise<void> {

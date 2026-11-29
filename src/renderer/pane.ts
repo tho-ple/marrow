@@ -379,6 +379,7 @@ export class Pane {
     const hl = o.headline;
     const act: Record<NonNullable<typeof hl.action>, [string, () => unknown]> = {
       'start-spec': ['start /spec', startSession],
+      'add-ticket': ['add ticket', () => card && api.addTicket(card.id)],
       'approve-spec': ['✓ approve spec', () => card && phaseDone(card)],
       'go-to-session': ['go to session', goToSession],
       'start-session': ['start session', startSession],
@@ -833,12 +834,27 @@ export class Pane {
       await api.sendPrompt(target.tab, prompt);
       actions.activate(target.tab);
       toast(`Sent ${list.length} comment${list.length === 1 ? '' : 's'} to the session.`);
-    } else {
-      actions.opened(await api.startStep(this.item, prompt));
-      toast('No live session: started a step with your comments.');
+      this.comments.set(this.item, []);
+      this.renderTray();
+      return;
     }
-    this.comments.set(this.item, []);
-    this.renderTray();
+    // START-1: no live session: the comments stay in the tray; only the button starts one.
+    const item = this.item;
+    const n = list.length;
+    toast(`No live session for ${card?.key ?? 'this item'}. ${n === 1 ? 'Your comment stays' : `Your ${n} comments stay`} in the tray.`, [
+      {
+        label: 'start session with comments',
+        primary: true,
+        run: async () => {
+          const now = this.comments.get(item) ?? [];
+          if (now.length === 0) return;
+          actions.opened(await api.startStep(item, buildPrompt(now)));
+          this.comments.set(item, []);
+          if (this.item === item) this.renderTray();
+        },
+      },
+      { label: 'Not now', run: () => {} },
+    ], 20000);
   }
 
   // ---------- why? (WS-4) ----------

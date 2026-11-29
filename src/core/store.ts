@@ -83,6 +83,8 @@ export interface ItemView {
   next: NextStep | null;
   sessions: SessionView[];
   hasHandoff: boolean;
+  /** ticket.md exists and has text (TICK-1). */
+  hasTicket: boolean;
   canArchive: boolean;
   updatedAt: string;
 }
@@ -128,7 +130,10 @@ interface ItemState {
   md: string;
   front: TaskFront;
   hasHandoff: boolean;
+  hasTicket: boolean;
 }
+
+const hasText = (md: string | null) => !!md && md.trim().length > 0;
 
 export interface ArchiveView {
   items: Array<ItemRef & { id: string }>;
@@ -211,6 +216,7 @@ export class Store {
       md,
       front: { ...front, phase: normalizePhase(front.phase), key: front.key || ref.key, title: front.title || ref.title, repo: front.repo || ref.repo },
       hasHandoff: files.includes('handoff.md'),
+      hasTicket: hasText(await this.fs.readFile(path.join(dir, 'ticket.md'))),
     });
     if (this.stops.length > 0) this.watchItem(ref);
   }
@@ -356,6 +362,7 @@ export class Store {
           st.front = { ...st.front, ...front, phase: normalizePhase(front.phase) };
         }
         if (file === 'handoff.md' || file === null) st.hasHandoff = (await this.fs.readdir(dir)).includes('handoff.md');
+        if (file === 'ticket.md' || file === null) st.hasTicket = hasText(await this.fs.readFile(path.join(dir, 'ticket.md')));
         if (file && file.endsWith('.md')) {
           this.emit({ kind: 'doc', item: id, repo: ref.repo, key: ref.key, rel: `.work/${ref.key}/${file}` });
         }
@@ -469,9 +476,10 @@ export class Store {
         folder: this.folderOf(st),
         worktree: st.front.worktree || null,
         sharesWith: sharing(open, id),
-        next: nextStep(st.front.phase, st.front.key),
+        next: nextStep(st.front.phase, st.front.key, st.hasTicket),
         sessions: sessions.map(sv),
         hasHandoff: st.hasHandoff,
+        hasTicket: st.hasTicket,
         canArchive: canArchive(st.front.phase),
         updatedAt: [st.ref.archivedAt ?? '', ...sessions.map((s) => s.updatedAt)].sort().pop() ?? '',
       });

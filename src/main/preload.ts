@@ -9,7 +9,7 @@ const call =
 const invokeNames = [
   'board', 'settings', 'setSettings', 'projects', 'limits', 'usage',
   'openClaude', 'openShell', 'isRunning', 'closeTab', 'sendPrompt', 'resume', 'tabs',
-  'startStep', 'phaseDone', 'moveTo', 'moveCard', 'itemIn', 'ownWorktree', 'attach', 'detach', 'rename',
+  'startStep', 'addTicket', 'phaseDone', 'moveTo', 'moveCard', 'itemIn', 'ownWorktree', 'attach', 'detach', 'rename',
   'archive', 'cancel', 'restore', 'parkedDone', 'archiveView', 'detail', 'continueItem', 'previewIntake',
   'intake', 'discover', 'logNote', 'clipboardRead', 'clipboardWrite',
   'paneDocs', 'readDoc', 'markRead', 'why', 'diff', 'openExternal', 'showFile',

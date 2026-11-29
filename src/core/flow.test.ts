@@ -8,6 +8,9 @@ describe('spec → work → done', () => {
     expect(nextStep('spec', 'K-1')).toEqual({ kind: 'skill', phase: 'spec', command: '/spec K-1', label: 'next: /spec' });
     expect(nextStep('work', 'K-1')).toMatchObject({ kind: 'prompt', command: 'Work on K-1: build it from .work/K-1/spec.md.' });
     expect(nextStep('done', 'K-1')).toEqual({ kind: 'done', label: 'done · archive' });
+    // TICK-1: no ticket text, no /spec; the work step doesn't need one.
+    expect(nextStep('spec', 'K-1', false)).toEqual({ kind: 'ticket', phase: 'spec', label: 'No ticket yet' });
+    expect(nextStep('work', 'K-1', false)).toMatchObject({ kind: 'prompt' });
   });
 
   it('spec ok moves to work, done moves to done, and nothing comes after (FLOW-2, FLOW-3)', () => {

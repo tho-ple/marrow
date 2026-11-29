@@ -196,14 +196,14 @@ export interface Headline {
   tone: Tone;
   text: string;
   /** What the main button does. */
-  action: 'start-spec' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | null;
+  action: 'start-spec' | 'add-ticket' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | null;
 }
 
 /**
  * One line that says what is going on: whose turn it is. `sessions` are the item's live
  * sessions; `unread` is true when a doc changed since I last read it.
  */
-export function headline(o: { phase: string; hasSpec: boolean; sessions: Array<{ status: string }>; unread: boolean; logWaits: boolean }): Headline {
+export function headline(o: { phase: string; hasSpec: boolean; hasTicket?: boolean; sessions: Array<{ status: string }>; unread: boolean; logWaits: boolean }): Headline {
   const phase = normalizePhase(o.phase);
   const live = o.sessions.filter((s) => s.status !== 'ended');
   if (phase === DONE) return { tone: 'done', text: 'Done', action: 'archive' };
@@ -211,6 +211,8 @@ export function headline(o: { phase: string; hasSpec: boolean; sessions: Array<{
   if (live.some((s) => s.status === 'working')) return { tone: 'busy', text: phase === SPEC ? 'Agent is writing the spec' : 'Agent is working', action: 'go-to-session' };
   if (phase === SPEC) {
     if (o.hasSpec) return { tone: 'you', text: 'Spec waits for your approval', action: 'approve-spec' };
+    // TICK-1: /spec needs ticket text; without it the one thing to do is to write the ticket.
+    if (o.hasTicket === false) return { tone: 'todo', text: 'No ticket yet', action: 'add-ticket' };
     return { tone: 'todo', text: 'No spec yet', action: live.length ? 'go-to-session' : 'start-spec' };
   }
   if (o.unread) return { tone: 'you', text: 'New docs to review', action: live.length ? 'go-to-session' : 'start-session' };

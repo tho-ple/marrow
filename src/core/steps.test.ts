@@ -71,6 +71,8 @@ describe('the headline: whose turn it is', () => {
   const h = (o: Partial<Parameters<typeof headline>[0]>) => headline({ phase: 'work', hasSpec: true, sessions: [], unread: false, logWaits: false, ...o });
   it('says who has to act, most urgent first', () => {
     expect(h({ phase: 'spec', hasSpec: false })).toMatchObject({ text: 'No spec yet', action: 'start-spec' });
+    expect(h({ phase: 'spec', hasSpec: false, hasTicket: false })).toMatchObject({ text: 'No ticket yet', action: 'add-ticket' });
+    expect(h({ phase: 'spec', hasTicket: false })).toMatchObject({ action: 'approve-spec' });
     expect(h({ phase: 'spec' })).toMatchObject({ tone: 'you', action: 'approve-spec' });
     expect(h({ sessions: [{ status: 'working' }, { status: 'needs-input' }] })).toMatchObject({ tone: 'you', action: 'go-to-session' });
     expect(h({ sessions: [{ status: 'working' }] })).toMatchObject({ tone: 'busy', text: 'Agent is working' });

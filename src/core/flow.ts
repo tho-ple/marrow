@@ -21,11 +21,14 @@ export const workPrompt = (key: string) => `Work on ${key}: build it from .work/
 /** What the card offers in one line. */
 export type NextStep =
   | { kind: 'skill'; phase: typeof SPEC; command: string; label: string }
+  | { kind: 'ticket'; phase: typeof SPEC; label: string }
   | { kind: 'prompt'; phase: typeof WORK; command: string; label: string }
   | { kind: 'done'; label: string };
 
-export function nextStep(phase: string, key: string): NextStep {
+/** COCKPITCOCKP-1 TICK-1: /spec reads ticket.md, so without ticket text it isn't offered. */
+export function nextStep(phase: string, key: string, hasTicket = true): NextStep {
   const p = normalizePhase(phase);
+  if (p === SPEC && !hasTicket) return { kind: 'ticket', phase: SPEC, label: 'No ticket yet' };
   if (p === SPEC) return { kind: 'skill', phase: SPEC, command: `/spec ${key}`, label: 'next: /spec' };
   if (p === WORK) return { kind: 'prompt', phase: WORK, command: workPrompt(key), label: 'work: up to the agent' };
   return { kind: 'done', label: 'done · archive' };

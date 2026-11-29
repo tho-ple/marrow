@@ -601,7 +601,7 @@ async function overview(item: string): Promise<OverviewView | null> {
   const hasSpec = named.some((d) => /\/spec\.md$/i.test(d.rel));
   const working = sessions.some((x) => x.status === 'working');
   const workflow = await workflowView(item, working);
-  const plain = () => headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting });
+  const plain = () => headline({ phase: st.front.phase, hasSpec, hasTicket: card?.hasTicket ?? true, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting });
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -770,8 +770,18 @@ function registerIpc(): void {
     if (!st) return null;
     const v = store.view(ownTabs()).items.find((c) => c.id === item);
     // FLOW-1: /spec <KEY>; FLOW-2: a plain prompt, no skill.
-    const cmd = prompt ?? (v?.next && v.next.kind !== 'done' ? v.next.command : undefined);
+    // TICK-1: no ticket text, no /spec: a call without a prompt starts nothing.
+    if (!prompt && v?.next?.kind === 'ticket') return null;
+    const cmd = prompt ?? (v?.next && (v.next.kind === 'skill' || v.next.kind === 'prompt') ? v.next.command : undefined);
     return openClaude({ cwd: store.folderOf(st), prompt: cmd, item, phase: st.front.phase });
+  });
+  // TICK-2: create ticket.md if it isn't there and open it; the watcher sees the text arrive.
+  handle('addTicket', async (item: string) => {
+    const st = store.item(item);
+    if (!st) return;
+    const abs = path.join(st.ref.repo, '.work', st.ref.key, 'ticket.md');
+    if (!existsSync(abs)) await writeFile(abs, '');
+    await openInEditor(settings.editor ?? '', abs, null, (f) => void shell.openPath(f));
   });
   handle('phaseDone', (item: string, note?: string) => store.phaseDone(item, note));
   // COCKPIT-7: my own steps run only when I press them.
