@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
 import { changedLines, docSize, isChangedSinceRead, type ReadState } from '../core/docsPane';
-import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingChanges, repoDiff, repoFiles, addWorktree, worktrees } from '../core/git';
+import { branchAhead, commitAll, currentBranch, defaultBase, initRepo, isGitRepo, pendingChanges, repoDiff, repoFiles, addWorktree, worktrees } from '../core/git';
+import { featureStrip, featureTitle, parseFeatures, SPECKIT_DIR, SPECKIT_MARKER } from '../core/speckit';
 import { cleanDraft, commitPrompt, hashText } from '../core/commit';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
 import { buildOverview, orderDocs, section } from '../core/overview';
@@ -186,7 +187,7 @@ function send(e: MainEvent): void {
 // ---------- settings ----------
 
 const settingsFile = path.join(dataDir, 'settings.json');
-let settings: Settings = { projectsRoot: existsSync('C:\\Projekte') ? 'C:\\Projekte' : os.homedir(), notify: false, editor: '' };
+let settings: Settings = { projectsRoot: existsSync('C:\\Projekte') ? 'C:\\Projekte' : os.homedir(), notify: false, editor: '', wipLimit: 3 };
 
 async function loadSettings(): Promise<void> {
   try {
@@ -411,7 +412,48 @@ async function itemDocs(item: string): Promise<Array<{ rel: string; md: string; 
     }),
   );
   const task = docs.filter((d) => d.name.toLowerCase() === 'task.md');
-  return [...orderDocs(docs), ...task].map(({ rel, md, changed }) => ({ rel, md, changed }));
+  return [...(await specKitDocs(item)), ...orderDocs(docs), ...task].map(({ rel, md, changed }) => ({ rel, md, changed }));
+}
+
+/** IDE-5: an item opened from spec-kit reads its feature folder (specs/<NNN-name>/) as its docs; we never write there. */
+async function specKitDocs(item: string): Promise<Array<{ name: string; rel: string; md: string; changed: boolean }>> {
+  const st = store.item(item);
+  const dir = st?.front.speckit;
+  if (!st || !dir || !/^specs\/[^/\\]+$/.test(dir)) return [];
+  const root = path.join(store.folderOf(st), dir);
+  const out: Array<{ name: string; rel: string; md: string; changed: boolean }> = [];
+  for (const sub of ['', 'checklists']) {
+    for (const n of (await readdir(path.join(root, sub)).catch(() => [] as string[])).filter((x) => /\.md$/i.test(x))) {
+      const abs = path.join(root, sub, n);
+      const md = (await nodeFs.readFile(abs)) ?? '';
+      out.push({ name: n, rel: `${dir}/${sub ? `${sub}/` : ''}${n}`, md, changed: isChangedSinceRead(readState, readStateKey(abs), md) });
+    }
+  }
+  return out;
+}
+
+/** Spec-kit features in the projects folder that aren't items yet. */
+async function specKitFeatures(): Promise<Array<{ repo: string; dir: string; title: string; note: string }>> {
+  const root = settings.projectsRoot;
+  const repos = new Set<string>();
+  for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !e.name.startsWith('.')) repos.add(path.join(root, e.name));
+  for (const i of store.registry.items) repos.add(i.repo);
+  const taken = new Set([...store.items.values()].map((st) => `${st.ref.repo.toLowerCase()}|${st.front.speckit ?? ''}`));
+  const out: Array<{ repo: string; dir: string; title: string; note: string }> = [];
+  for (const repo of repos) {
+    if (!existsSync(path.join(repo, SPECKIT_MARKER))) continue;
+    const names = (await readdir(path.join(repo, SPECKIT_DIR), { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => e.name);
+    for (const f of parseFeatures(names)) {
+      const dir = `${SPECKIT_DIR}/${f.key}`;
+      if (taken.has(`${repo.toLowerCase()}|${dir}`)) continue;
+      const spec = await nodeFs.readFile(path.join(repo, dir, 'spec.md'));
+      const tasks = await nodeFs.readFile(path.join(repo, dir, 'tasks.md'));
+      const strip = featureStrip({ docs: [spec !== null ? { rel: 'spec.md', md: spec, changed: false } : null, tasks !== null ? { rel: 'tasks.md', md: tasks, changed: false } : null].filter((d): d is { rel: string; md: string; changed: boolean } => !!d), working: false });
+      const t = strip.find((x) => x.label === 'tasks');
+      out.push({ repo, dir, title: featureTitle(f, spec), note: t?.note ? `tasks ${t.note}` : spec ? 'spec written' : 'no spec yet' });
+    }
+  }
+  return out;
 }
 
 /** verify.md as I edit it from the overview: what I wrote myself counts as read. */
@@ -620,7 +662,12 @@ async function overview(item: string): Promise<OverviewView | null> {
     // A workflow replaces my own steps: it says what has to happen.
     strip: workflow
       ? workflowStrip(buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: [], checks, working }), workflow)
-      : buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working }),
+      : st.front.speckit
+        ? [
+            ...featureStrip({ docs: named.filter((d) => d.rel.startsWith(`${st.front.speckit}/`)).map((d) => ({ rel: d.rel.slice(st.front.speckit.length + 1), md: d.md, changed: d.changed })), working }).map((x) => ({ ...x, rel: x.rel ? `${st.front.speckit}/${x.rel}` : null })),
+            ...buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named.filter((d) => d.rel.startsWith('.work/')), own: own.steps, checks, working }).filter((x) => x.kind !== 'spec'),
+          ]
+        : buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working }),
     headline: (workflow && workflowHeadlineFor(workflow, sessions, st.front.phase)) || plain(),
     checks,
     stepsError: own.error,
@@ -840,6 +887,11 @@ function registerIpc(): void {
     return { key: p.key, title: p.title, fromJira: p.fromJira };
   });
   handle('intake', async (o: { text: string; title: string; repo: string; gitignore: boolean }) => {
+    if (!path.isAbsolute(o.repo ?? '')) return { ok: false, error: 'Choose a folder: an existing repo, or a new name.' };
+    if (!existsSync(o.repo)) {
+      const made = await initRepo(o.repo);
+      if (!made.ok) return { ok: false, error: made.error };
+    }
     const branch = (await currentBranch(o.repo)) ?? 'main';
     const base = await defaultBase(o.repo);
     const r = await store.intake({ ...o, branch, base });
@@ -851,6 +903,18 @@ function registerIpc(): void {
     return r;
   });
   handle('discover', () => discoverItems());
+  handle('specKitFeatures', () => specKitFeatures());
+  // IDE-5: a spec-kit feature becomes an item that reads specs/<dir>/; its spec is already written.
+  handle('openSpecKit', async (repo: string, dir: string) => {
+    const f = (await specKitFeatures()).find((x) => x.repo.toLowerCase() === String(repo).toLowerCase() && x.dir === dir);
+    if (!f) return { ok: false, error: 'That feature is gone or already open.' };
+    const branch = (await currentBranch(repo)) ?? 'main';
+    const base = await defaultBase(repo);
+    const r = await store.intake({ text: `Spec-kit feature in \`${dir}/\`: its spec.md, plan.md and tasks.md are the source. Read them there.`, title: f.title, repo, branch, base });
+    if (!r.ok) return r;
+    await store.setFrontOf(r.item, { speckit: dir, phase: 'work' });
+    return r;
+  });
   handle('logNote', async (item: string, text: string) => {
     const st = store.item(item);
     if (st && text.trim()) await store.log(item, `${st.front.phase} · note`, text);

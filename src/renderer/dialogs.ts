@@ -2,7 +2,7 @@ import type { ItemView } from '../core/store';
 import type { ProjectFolder } from '../shared/api';
 import { actions } from './actions';
 import { api, dot, h, relTime } from './dom';
-import { itemInFolder } from './board';
+import { itemInFolder, resumeParked } from './itemActions';
 import { state } from './state';
 import { confirmBox, modal, toast } from './ui';
 import { workflowEditor } from './workflows';
@@ -15,7 +15,7 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
   let folders: ProjectFolder[] = [];
   let selected = 0;
   // A new session joins the folder's work item (when there is just one), unless I untick it.
-  const join = h('input', { type: 'checkbox', checked: true });
+  const join = h('input', { type: 'checkbox', checked: false });
   const joinText = h('span');
   const joinRow = h('label.check.join', {}, join, ' ', joinText);
   const activeIn = (f: ProjectFolder | undefined) => (f ? itemInFolder(state.board.items, f.path) : undefined);
@@ -43,7 +43,7 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
     const item = kind === 'claude' ? activeIn(folders[selected]) : undefined;
     joinRow.classList.toggle('hidden', !item);
-    if (item) joinText.textContent = `join ${item.key} “${item.title}” (the folder’s active work item)`;
+    if (item) joinText.textContent = `part of ${item.key} “${item.title}” (else it stays a session without a spec)`;
   };
   const load = async () => {
     folders = await api.projects(filter.value);
@@ -70,130 +70,154 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
     joinRow,
     h('div.actions', {}, h('span.muted.small', { text: 'Enter opens the selected folder.' }), h('span.spacer'), h('button.primary', { text: kind === 'claude' ? 'Open Claude' : 'Open shell', onclick: () => void open(folders[selected]) })),
   );
-  const close = modal(kind === 'claude' ? 'New session' : 'New shell tab', body);
+  const close = modal(kind === 'claude' ? 'New session without a spec' : 'New shell', body);
   void load();
 }
 
-// ---------- new work item (FLOW-1, FLOW-2) ----------
+// ---------- new spec (FLOW-1, FLOW-2, IDE-4) ----------
+
+type StartWith = 'blank' | 'spec' | 'workflow';
 
 /**
- * Start a new one with or without a prompt. Where the text comes from (Jira, a note, nothing)
- * doesn't matter. Existing .work folders need no dialog: they show up on the board by themselves.
+ * A spec starts from a prompt (or nothing) in a folder: an existing repo, or a new name that
+ * becomes a repo. How it starts is my pick: a plain session with the prompt, /spec first, or a
+ * workflow. Create alone starts nothing.
  */
-export function intakeDialog(): void {
-  const paneNew = h('div.form.intake');
-
-  // --- new ---
-  const text = h('textarea.intake-text', { rows: 8, placeholder: 'Optional. A prompt, a note, a pasted Jira ticket, or nothing.' });
-  const title = h('input', { type: 'text', placeholder: 'Title (taken from the text when empty)' });
-  const keyLine = h('div.preview.muted', { text: 'Choose a repo.' });
-  const repoFilter = h('input', { type: 'text', placeholder: 'Filter repos…' });
+export function newSpecDialog(): void {
+  const form = h('div.form.intake');
+  const text = h('textarea.intake-text', { rows: 7, placeholder: 'The prompt. Or a note, a pasted Jira ticket, or nothing.' }) as HTMLTextAreaElement;
+  const title = h('input', { type: 'text', placeholder: 'Title (taken from the prompt when empty)' }) as HTMLInputElement;
+  const keyLine = h('div.preview.muted', { text: 'Choose a folder.' });
+  const folder = h('input', { type: 'text', placeholder: 'Folder: pick a repo or type a new name' }) as HTMLInputElement;
   const repoList = h('ul.pick-list.short');
-  const gitignore = h('input', { type: 'checkbox', checked: true });
+  const gitignore = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
   const error = h('p.error.hidden');
-  // What "Create and start" starts: /spec, or a workflow that runs to the PR by itself.
-  const startWith = h('select.intake-start', {}, h('option', { value: '', text: '/spec: agree on a spec first' })) as HTMLSelectElement;
-  const loadWorkflows = async () => {
-    const files = (await api.workflows(repo?.path)).filter((f) => f.wf);
-    const keep = startWith.value;
-    startWith.replaceChildren(
-      h('option', { value: '', text: '/spec: agree on a spec first' }),
-      ...files.map((f) => h('option', { value: f.file, text: `workflow: ${f.wf!.name} · ${f.autonomy}`, selected: f.file === keep })),
-    );
-  };
-  let repo: ProjectFolder | null = null;
+  const wfSel = h('select.intake-start', {}) as HTMLSelectElement;
+  let start: StartWith = 'spec';
+  let root = '';
+  let repo: { name: string; path: string; fresh: boolean } | null = null;
   let repos: ProjectFolder[] = [];
+
+  const loadWorkflows = async () => {
+    const files = (await api.workflows(repo && !repo.fresh ? repo.path : undefined)).filter((f) => f.wf);
+    const keep = wfSel.value;
+    wfSel.replaceChildren(...files.map((f) => h('option', { value: f.file, text: `${f.wf!.name} · ${f.autonomy}`, selected: f.file === keep })));
+    if (files.length === 0) wfSel.append(h('option', { value: '', text: 'no workflows yet' }));
+    renderStart();
+  };
 
   let t: number | undefined;
   const preview = () => {
     clearTimeout(t);
     t = window.setTimeout(async () => {
       if (!repo) {
-        keyLine.textContent = 'Choose a repo.';
+        keyLine.textContent = 'Choose a folder.';
+        keyLine.classList.add('muted');
         return;
       }
       const p = await api.previewIntake(repo.path, text.value, title.value);
       if (!p) return;
-      keyLine.replaceChildren(h('strong', { text: p.key }), ` · ${p.title}`, ...(p.fromJira ? [' ', h('span.tag', { text: 'Jira' })] : []));
+      keyLine.replaceChildren(h('strong', { text: p.key }), ` · ${p.title}`, ...(p.fromJira ? [' ', h('span.tag', { text: 'Jira' })] : []), repo.fresh ? h('span.new-folder', { text: ` · new folder ${repo.path}, Marrow runs git init` }) : '');
       keyLine.classList.remove('muted');
       if (!title.value) title.placeholder = p.title === p.key ? 'Title (optional)' : p.title;
     }, 150);
   };
-  const renderRepos = () => {
-    repoList.replaceChildren(
-      ...repos.map((r) =>
-        h('li', {
-          class: repo?.path === r.path ? 'sel' : '',
-          title: r.path,
-          text: r.name,
-          onclick: () => {
-            repo = r;
-            renderRepos();
-            preview();
-            void loadWorkflows();
-          },
-        }),
-      ),
-    );
-  };
-  const loadRepos = async () => {
-    repos = await api.projects(repoFilter.value);
-    if (repos.length === 1) repo = repos[0];
+  const pick = (r: typeof repo) => {
+    repo = r;
     renderRepos();
     preview();
     void loadWorkflows();
   };
-  repoFilter.addEventListener('input', () => void loadRepos());
+  const renderRepos = () => {
+    const name = folder.value.trim();
+    const exact = repos.some((r) => r.name.toLowerCase() === name.toLowerCase());
+    const fresh = name && !exact && /^[\w.\- ]+$/.test(name) && root ? { name, path: `${root.replace(/[\\/]+$/, '')}\\${name}`, fresh: true } : null;
+    repoList.replaceChildren(
+      ...(fresh ? [h('li.fresh', { class: repo?.fresh && repo.path === fresh.path ? 'sel' : '', title: fresh.path, onclick: () => pick(fresh) }, h('span', { text: `+ new folder “${name}”` }), h('span.muted', { text: 'git init' }))] : []),
+      ...repos.map((r) => h('li', { class: repo?.path === r.path ? 'sel' : '', title: r.path, onclick: () => pick({ ...r, fresh: false }) }, h('span', { text: r.name }), h('span.muted', { text: r.path }))),
+    );
+  };
+  const loadRepos = async () => {
+    repos = await api.projects(folder.value.trim());
+    const name = folder.value.trim().toLowerCase();
+    const hit = repos.find((r) => r.name.toLowerCase() === name) ?? (repos.length === 1 ? repos[0] : null);
+    if (hit) repo = { ...hit, fresh: false };
+    else if (repo && !repo.fresh && !repos.some((r) => r.path === repo!.path)) repo = null;
+    renderRepos();
+    preview();
+    void loadWorkflows();
+  };
+  folder.addEventListener('input', () => void loadRepos());
   text.addEventListener('input', preview);
   title.addEventListener('input', preview);
 
+  const card = (id: StartWith, head: string, body: string, extra?: HTMLElement) =>
+    h('div.tpl', { 'data-start': id, tabindex: 0, onclick: () => ((start = id), renderStart()), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && ((start = id), renderStart()) }, h('b', { text: head }), h('span', { text: body }), extra ?? null);
+  const startRow = h('div.templates');
+  const renderStart = () => {
+    startRow.replaceChildren(
+      card('blank', 'Blank session', 'Just the prompt. The agent decides how to work and writes its own artifacts.'),
+      card('spec', '/spec first', 'Agree on a spec.md before anything gets built.'),
+      card(
+        'workflow',
+        'Workflow',
+        'Steps and the checks you want to see; Marrow re-runs the checks.',
+        h('div.tpl-wf', {}, wfSel, h('button.mini', { text: 'edit…', onclick: (e: MouseEvent) => (e.stopPropagation(), void workflowEditor({ repo: repo && !repo.fresh ? repo.path : undefined, onClose: () => void loadWorkflows() })) })),
+      ),
+    );
+    for (const el of startRow.querySelectorAll<HTMLElement>('.tpl')) el.classList.toggle('on', el.dataset.start === start);
+  };
+  wfSel.addEventListener('click', (e) => e.stopPropagation());
+  wfSel.addEventListener('change', () => ((start = 'workflow'), renderStart()));
+
   const create = async (andStart: boolean) => {
     error.classList.add('hidden');
-    if (!repo) {
-      error.textContent = 'Choose the repo.';
+    const fail = (msg: string) => {
+      error.textContent = msg;
       error.classList.remove('hidden');
-      return;
-    }
+    };
+    if (!repo) return fail('Choose a folder, or type a name for a new one.');
+    if (andStart && start === 'workflow' && !wfSel.value) return fail('There is no workflow to start yet: edit… makes one.');
     const r = await api.intake({ text: text.value, title: title.value, repo: repo.path, gitignore: gitignore.checked });
-    if (!r.ok || !r.item) {
-      error.textContent = r.error ?? 'Could not create the work item.';
-      error.classList.remove('hidden');
-      return;
-    }
+    if (!r.ok || !r.item) return fail(r.error ?? 'Could not create the spec.');
     close();
+    await actions.refreshBoard();
+    actions.select({ kind: 'item', id: r.item });
     if (!andStart) {
-      toast(`${r.key} created.`);
+      toast(`${r.key} created. Nothing runs until you start a session.`);
       return;
     }
-    // A new item starts with /spec, which reads ticket.md, or with the workflow I picked.
-    await actions.refreshBoard();
-    actions.opened(startWith.value ? await api.runWorkflow(r.item, startWith.value) : await api.startStep(r.item));
+    if (start === 'workflow') return actions.opened(await api.runWorkflow(r.item, wfSel.value));
+    if (start === 'blank') return actions.opened(await api.openClaude({ cwd: repo.path, item: r.item, prompt: text.value.trim() || undefined }));
+    const tab = await api.startStep(r.item);
+    if (tab) actions.opened(tab);
+    else toast(`${r.key}: /spec needs a prompt or a ticket. Add one, then start it from the spec.`);
   };
 
-  paneNew.append(
-    h('label', {}, 'Repo', repoFilter, repoList),
-    h('label', {}, 'Prompt or ticket', text),
+  form.append(
+    h('label', {}, 'Prompt', text),
+    h('label', {}, 'Folder', folder, repoList),
     h('label', {}, 'Title', title),
-    h(
-      'label',
-      {},
-      'Start with',
-      h('div.intake-start-row', {}, startWith, h('button.mini', { text: 'edit workflows…', onclick: (e: MouseEvent) => (e.preventDefault(), void workflowEditor({ repo: repo?.path, onClose: () => void loadWorkflows() })) })),
-    ),
     keyLine,
+    h('div.label', {}, 'Start with', startRow),
     h('label.check', {}, gitignore, ' keep .work/ out of git (adds it to .gitignore)'),
     error,
     h(
       'div.actions',
       {},
+      h('span.muted.small', { text: 'Nothing starts until you press Create and start.' }),
       h('span.spacer'),
-      h('button', { text: 'Create', title: 'Put it on the board, start nothing', onclick: () => void create(false) }),
-      h('button.primary', { text: 'Create and start', title: 'Start /spec, or the workflow you picked, in a Claude tab', onclick: () => void create(true) }),
+      h('button', { text: 'Cancel', onclick: () => close() }),
+      h('button', { text: 'Create', title: 'Put it in the explorer, start nothing', onclick: () => void create(false) }),
+      h('button.primary', { text: 'Create and start', title: 'Start a session the way you picked', onclick: () => void create(true) }),
     ),
   );
-
-  const close = modal('New work item', paneNew, { wide: true });
-  void loadRepos();
+  renderStart();
+  const close = modal('New spec', form, { wide: true });
+  void api.settings().then((st) => {
+    root = st.projectsRoot;
+    void loadRepos();
+  });
   text.focus();
 }
 
@@ -218,7 +242,7 @@ export async function detailDialog(item: string): Promise<void> {
         h('span.s-name', { text: s.name }),
         h('span.muted.small', { text: `${s.phase ?? ''} · ${relTime(s.live ? s.startedAt : s.endedAt)}` }),
         h('span.spacer'),
-        s.live && live?.tab ? h('button.mini', { text: 'go to tab', onclick: () => (close(), actions.activate(live.tab!)) }) : null,
+        s.live && live?.tab ? h('button.mini', { text: 'go to session', onclick: () => (close(), actions.select({ kind: 'item', id: item })) }) : null,
         !s.live ? h('button.mini', { text: 'resume', title: 'claude --resume in its folder', onclick: async () => (close(), actions.opened(await api.resume(s.session))) }) : null,
         s.live ? h('button.mini', { text: 'detach', title: 'Make it an ad-hoc session again', onclick: async () => (await api.detach(s.session), close()) }) : null,
       );
@@ -254,7 +278,7 @@ export async function detailDialog(item: string): Promise<void> {
       h('span.muted', { text: d.repo }),
       d.front.branch ? h('span.muted', { text: `branch ${d.front.branch} → ${d.front.base}` }) : null,
       h('span.spacer'),
-      h('button', { text: 'Docs', onclick: () => (close(), actions.openDocsTab(item)) }),
+      h('button', { text: 'Open spec', onclick: () => (close(), actions.select({ kind: 'item', id: item })) }),
       card?.canArchive ? h('button.primary', { text: 'Archive', onclick: async () => (await api.archive(item), close()) }) : null,
       card && !card.canArchive ? h('button.danger', { text: 'Cancel work item', onclick: async () => (await cancelCard(card)) && close() }) : null,
     ),
@@ -272,46 +296,97 @@ export async function detailDialog(item: string): Promise<void> {
 
 /** Cancel: any step, one confirm, logged, restorable from the archive. */
 export async function cancelCard(card: Pick<ItemView, 'id' | 'key' | 'title' | 'sessions'>): Promise<boolean> {
-  const running = card.sessions.length ? ` Its ${card.sessions.length} running session${card.sessions.length === 1 ? '' : 's'} stay open as ad-hoc cards.` : '';
-  const ok = await confirmBox('Cancel work item', `Cancel ${card.key} “${card.title}”? It leaves the board; you can restore it from the archive.${running}`, 'Cancel work item');
+  const running = card.sessions.length ? ` Its ${card.sessions.length} running session${card.sessions.length === 1 ? '' : 's'} stay open as sessions without a spec.` : '';
+  const ok = await confirmBox('Park spec', `Park ${card.key} “${card.title}”? It moves to Parked; Resume brings it back where it stopped.${running}`, 'Park');
   if (!ok || !(await api.cancel(card.id))) return false;
-  toast(`${card.key} cancelled. Open the archive to restore it.`);
+  toast(`${card.key} parked. Resume it from the quiet line or Open….`);
   return true;
 }
 
-// ---------- archive (ATT-7) ----------
+// ---------- open (IDE-3, IDE-5, ATT-7) ----------
 
-export async function archiveDialog(): Promise<void> {
-  const a = await api.archiveView();
-  const items = h(
+/** Everything I can pick up again: parked specs, spec-kit features, archived specs, closed sessions. */
+export async function openDialog(): Promise<void> {
+  const [a, found] = await Promise.all([api.archiveView(), api.specKitFeatures()]);
+  const parkedIds = new Set(state.board.parked.map((p) => p.id));
+  const row = (main: Array<HTMLElement | string>, ...buttons: Array<HTMLElement | null>) => h('li.row', {}, h('div.grow', {}, ...main), ...buttons);
+  const parked = h(
     'ul.plain',
     {},
-    a.items.length === 0 ? h('li.muted', { text: 'No archived work items.' }) : null,
-    ...a.items
-      .sort((x, y) => (y.archivedAt ?? '').localeCompare(x.archivedAt ?? ''))
-      .map((i) =>
-        h(
-          'li.row',
-          { 'data-id': i.id },
-          h('div.grow', {}, h('strong', { text: i.key }), ` ${i.title}`, h('div.muted.small', { text: `${i.repo} · archived ${relTime(i.archivedAt)}` })),
-          h('button', { text: 'Restore', onclick: async () => (await api.restore(i.id), close(), toast(`${i.key} is back on the board.`)) }),
-        ),
+    state.board.parked.length === 0 ? h('li.muted', { text: 'Nothing parked.' }) : null,
+    ...state.board.parked.map((p) =>
+      row(
+        [h('strong', { text: p.key }), ` ${p.title}`, h('div.muted.small', { text: `stopped in ${p.phase} · ${p.repo} · archived ${relTime(p.archivedAt)}` })],
+        h('button.primary', {
+          text: 'Resume',
+          title: 'Back in the explorer, with a session that picks up where it stopped',
+          onclick: async () => {
+            close();
+            const t = await resumeParked(p);
+            await actions.refreshBoard();
+            actions.select({ kind: 'item', id: p.id });
+            actions.opened(t);
+          },
+        }),
+        h('button', { text: '✓ Done', onclick: async () => (await api.parkedDone(p.id), close(), toast(`${p.key}: done.`)) }),
       ),
+    ),
+  );
+  const kit = h(
+    'ul.plain',
+    {},
+    found.length === 0 ? h('li.muted', { text: 'No spec-kit features found (repos with .specify/ and specs/ in your projects folder).' }) : null,
+    ...found.map((f) =>
+      row(
+        [h('strong', { text: f.dir.replace(/^specs\//, '') }), ` ${f.title}`, h('div.muted.small', { text: `${f.repo} · ${f.note}` })],
+        h('button.primary', {
+          text: 'Open',
+          title: 'Becomes a spec that reads its spec-kit folder; nothing starts',
+          onclick: async () => {
+            const r = await api.openSpecKit(f.repo, f.dir);
+            if (!r.ok || !r.item) return toast(r.error ?? 'Could not open it.');
+            close();
+            await actions.refreshBoard();
+            actions.select({ kind: 'item', id: r.item });
+            toast(`${r.key} opened from spec-kit. Start a session when you want.`);
+          },
+        }),
+      ),
+    ),
+  );
+  const archived = a.items.filter((i) => !parkedIds.has(i.id));
+  const done = h(
+    'ul.plain',
+    {},
+    archived.length === 0 ? h('li.muted', { text: 'No archived specs.' }) : null,
+    ...archived
+      .sort((x, y) => (y.archivedAt ?? '').localeCompare(x.archivedAt ?? ''))
+      .slice(0, 100)
+      .map((i) => row([h('strong', { text: i.key }), ` ${i.title}`, h('div.muted.small', { text: `${i.repo} · archived ${relTime(i.archivedAt)}` })], h('button', { text: 'Restore', onclick: async () => (await api.restore(i.id), close(), toast(`${i.key} is back.`)) }))),
   );
   const adhoc = h(
     'ul.plain',
     {},
-    a.adhoc.length === 0 ? h('li.muted', { text: 'No closed ad-hoc sessions.' }) : null,
-    ...a.adhoc.slice(0, 200).map((s) =>
-      h(
-        'li.row',
-        {},
-        h('div.grow', {}, h('span', { text: s.name }), h('div.muted.small', { text: `${s.cwd} · ended ${relTime(s.endedAt)}` })),
-        h('button', { text: 'Resume', onclick: async () => (close(), actions.opened(await api.resume(s.id))) }),
-      ),
-    ),
+    a.adhoc.length === 0 ? h('li.muted', { text: 'No closed sessions.' }) : null,
+    ...a.adhoc.slice(0, 100).map((s) => row([h('span', { text: s.name }), h('div.muted.small', { text: `${s.cwd} · ended ${relTime(s.endedAt)}` })], h('button', { text: 'Resume', onclick: async () => (close(), actions.opened(await api.resume(s.id))) }))),
   );
-  const close = modal('Archive', h('div.archive', {}, h('h3', { text: 'Work items' }), items, h('h3', { text: 'Ad-hoc sessions' }), adhoc), { wide: true });
+  const close = modal(
+    'Open',
+    h(
+      'div.archive',
+      {},
+      h('h3', { text: 'Parked specs' }),
+      parked,
+      h('h3', { text: 'Spec-kit features' }),
+      kit,
+      h('h3', { text: 'Archived specs' }),
+      done,
+      h('h3', { text: 'Closed sessions' }),
+      adhoc,
+      h('div.actions', {}, h('span.muted.small', { text: 'New .work/ folders show up by themselves.' }), h('span.spacer'), h('button', { text: 'Look again', onclick: async () => (await api.discover(), close(), void openDialog()) })),
+    ),
+    { wide: true },
+  );
 }
 
 // ---------- settings ----------
@@ -321,6 +396,7 @@ export async function settingsDialog(): Promise<void> {
   const root = h('input', { type: 'text', value: s.projectsRoot });
   const notify = h('input', { type: 'checkbox', checked: s.notify });
   const editor = h('input', { type: 'text', value: s.editor ?? '', placeholder: 'empty = Rider' });
+  const wip = h('input', { type: 'number', min: 1, max: 20, value: s.wipLimit ?? 3 }) as HTMLInputElement;
   const found = h('span.muted.small');
   void api.editorName().then((n) => (found.textContent = n ? `Code links open in: ${n}` : 'No Rider found: set the editor (e.g. the path to rider64.exe or code).'));
   const body = h(
@@ -329,7 +405,8 @@ export async function settingsDialog(): Promise<void> {
     h('label', {}, 'Projects folder (for new tabs and repos)', root),
     h('label.check', {}, notify, ' Windows notification when a session needs input'),
     h('label', {}, 'Editor for code links (rider64.exe, code, …)', editor, found),
-    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim() }), close()) })),
+    h('label', {}, 'Work in progress limit (specs and sessions asking or working)', wip),
+    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim(), wipLimit: Math.max(1, Number(wip.value) || 3) }), (state.wipLimit = Math.max(1, Number(wip.value) || 3)), void actions.refreshBoard(), close()) })),
   );
   const close = modal('Settings', body);
 }

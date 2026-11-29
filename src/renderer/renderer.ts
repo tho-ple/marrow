@@ -1,98 +1,41 @@
 import type { MainEvent, TabInfo } from '../shared/api';
 import { doneLabel } from '../core/flow';
+import { wipCount } from '../core/lanes';
 import { actions } from './actions';
-import { renderBoard } from './board';
-import { archiveDialog, detailDialog, folderPicker, intakeDialog, settingsDialog } from './dialogs';
-import { $, api, dot, h } from './dom';
-import { Pane } from './pane';
+import { folderPicker, newSpecDialog, openDialog, settingsDialog } from './dialogs';
+import { $, api, h } from './dom';
+import { allSessions, entries, selectedItem, sessionsOf, type SessionEntry } from './entries';
+import { closeSessionEntry, docsChanged, expand, markCurrent, renderExplorer } from './explorer';
+import { palette } from './palette';
+import { CHANGES, Pane } from './pane';
+import { initReminders } from './reminders';
 import { cardOf, itemOfTab, noteFocus, sessionOfTab, state } from './state';
 import { createTerm, disposeTerm, refitAll, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
 import { confirmBox, toast } from './ui';
 import { initUsage, setLimits } from './usage';
 
-const tabstrip = $('tabstrip');
-const boardView = $('board-view');
-const workView = $('work-view');
+/**
+ * IDE-1: one window like Rider. Left the explorer (specs and sessions by what they need from
+ * me), in the middle the selected spec: the glance, its artifacts as tabs and its sessions in a
+ * tool window below. A session without a spec gets the whole middle as its terminal.
+ */
+
+const center = $('center');
 const termsHost = $('terms');
-const splitter = $('splitter');
-const pane = new Pane();
-workView.append(pane.el);
+const toolhead = $('toolhead');
+const glance = $('glance');
+const pane = new Pane(glance, $('doctabs'), () => {
+  if (state.sel?.kind === 'item') markCurrent(state.sel.id, pane.current(), pane.docList());
+});
+$('pane-host').append(pane.el);
 
-// ---------- tabs ----------
+// ---------- terminals ----------
 
-function renderTabs(): void {
-  const boardTab = h(
-    'button.tab.board-tab',
-    { class: state.view === 'board' ? 'active' : '', onclick: () => activate('board'), title: 'Board (Ctrl+B)' },
-    'Board',
-    state.board.needsMe > 0 ? h('span.badge', { text: String(state.board.needsMe), title: 'need me' }) : null,
-  );
-  const tabs = state.order.map((id) => {
-    const t = state.tabs.get(id)!;
-    const s = sessionOfTab(id);
-    const status = t.exited ? 'ended' : t.kind === 'claude' ? (s?.session.status ?? 'starting') : null;
-    const title = t.kind === 'claude' && s ? s.session.name : t.info.title;
-    const key = itemOfTab(id) ? cardOf(itemOfTab(id)!)?.key : null;
-    return h(
-      'div.tab',
-      { class: `${state.view === id ? 'active' : ''} k-${t.kind}`, 'data-tab': id, title: `${title}\n${t.info.cwd}`, onclick: () => activate(id), onauxclick: (e: MouseEvent) => e.button === 1 && void closeTab(id) },
-      status ? dot(status) : h('span.tab-kind', { text: t.kind === 'shell' ? '>_' : '▤' }),
-      key ? h('span.tab-key', { text: key }) : null,
-      h('span.tab-title', { text: title }),
-      h('button.tab-x', {
-        title: 'Close tab (Ctrl+W)',
-        text: '×',
-        onclick: (e: MouseEvent) => {
-          e.stopPropagation();
-          void closeTab(id);
-        },
-      }),
-    );
-  });
-  tabstrip.replaceChildren(boardTab, ...tabs);
-}
-
-function addTab(info: TabInfo, kind: 'claude' | 'shell' | 'docs'): void {
+function addTab(info: TabInfo): void {
   if (state.tabs.has(info.tab)) return;
-  state.tabs.set(info.tab, { info, kind, exited: false });
+  state.tabs.set(info.tab, { info, kind: info.kind, exited: false });
   state.order.push(info.tab);
-  if (kind !== 'docs') createTerm(info.tab, termsHost);
-  renderTabs();
-}
-
-function activate(view: string): void {
-  if (view !== 'board' && !state.tabs.has(view)) return;
-  state.view = view;
-  const t = state.tabs.get(view);
-  boardView.classList.toggle('hidden', view !== 'board');
-  workView.classList.toggle('hidden', view === 'board');
-  if (t) {
-    const docsOnly = t.kind === 'docs';
-    workView.classList.toggle('docs-only', docsOnly);
-    if (!docsOnly) showTerm(view);
-    const s = sessionOfTab(view);
-    if (s) noteFocus(s.session.id);
-    // WS-5: the work item's docs sit next to its session; an ad-hoc session has none.
-    const item = itemOfTab(view);
-    workView.classList.toggle('no-pane', !item);
-    void pane.show(item);
-    requestAnimationFrame(refitAll);
-  } else {
-    void pane.leaveDoc();
-  }
-  renderTabs();
-}
-
-async function closeTab(id: string): Promise<void> {
-  const t = state.tabs.get(id);
-  if (!t) return;
-  // TERM-4: a tab whose process still runs asks first.
-  if (t.kind !== 'docs' && !t.exited && (await api.isRunning(id))) {
-    const ok = await confirmBox('Close tab?', `“${t.info.title}” is still running. Closing the tab ends it.`, 'Close tab');
-    if (!ok) return;
-  }
-  if (t.kind !== 'docs') await api.closeTab(id);
-  removeTab(id);
+  createTerm(info.tab, termsHost);
 }
 
 function removeTab(id: string): void {
@@ -101,78 +44,309 @@ function removeTab(id: string): void {
   state.order.splice(i, 1);
   state.tabs.delete(id);
   disposeTerm(id);
-  if (state.view === id) activate(state.order[Math.min(i, state.order.length - 1)] ?? 'board');
-  else renderTabs();
+  if (state.view === id) state.view = null;
+  for (const [k, v] of state.lastTab) if (v === id) state.lastTab.delete(k);
+  if (state.sel?.kind === 'loose' && state.sel.key === id) state.sel = null;
+  render();
 }
 
-function openDocsTab(item: string): void {
-  const existing = state.order.find((id) => state.tabs.get(id)?.kind === 'docs' && state.tabs.get(id)?.info.item === item);
-  if (existing) return activate(existing);
-  const card = cardOf(item);
-  const tab = `docs:${item}`;
-  addTab({ tab, kind: 'claude', title: `${card?.key ?? ''} docs`, cwd: card?.repo ?? '', item }, 'docs');
-  activate(tab);
-}
-
-actions.activate = activate;
-actions.openDetail = (item) => void detailDialog(item);
-actions.openDocsTab = openDocsTab;
-actions.opened = (info) => {
-  if (info) {
-    if (!state.tabs.has(info.tab)) addTab(info, info.kind);
-    activate(info.tab);
+/** Shows one terminal (or none) in the tool window. */
+function showView(tab: string | null): void {
+  state.view = tab;
+  showTerm(tab ?? '');
+  if (tab) {
+    const s = sessionOfTab(tab);
+    if (s) noteFocus(s.session.id);
   }
+}
+
+// ---------- selection ----------
+
+function select(sel: typeof state.sel): void {
+  state.sel = sel;
+  if (sel?.kind === 'item') {
+    expand(sel.id);
+    const own = sessionsOf(sel.id).filter((s) => s.tab);
+    const last = state.lastTab.get(sel.id);
+    const tab = own.find((s) => s.tab === last)?.tab ?? own.find((s) => s.status === 'needs-input')?.tab ?? own[0]?.tab ?? null;
+    showView(tab);
+    void pane.show(sel.id);
+  } else if (sel?.kind === 'loose') {
+    void pane.show(null);
+    const s = allSessions().find((x) => x.key === sel.key);
+    showView(s?.tab ?? null);
+  } else {
+    void pane.show(null);
+    showView(null);
+  }
+  render();
+  requestAnimationFrame(refitAll);
+}
+
+async function showSession(s: SessionEntry): Promise<void> {
+  if (!s.tab) {
+    // SES-3: a session started outside Marrow can be resumed here.
+    const ok = await confirmBox('Session outside Marrow', `“${s.name}” runs outside Marrow. Resume it in Marrow?`, 'Resume in Marrow');
+    if (ok) await opened(await api.resume(s.session!.id));
+    return;
+  }
+  if (s.item) {
+    state.lastTab.set(s.item, s.tab);
+    toolOpen(true);
+    if (state.sel?.kind !== 'item' || state.sel.id !== s.item) select({ kind: 'item', id: s.item });
+    showView(s.tab);
+    render();
+  } else select({ kind: 'loose', key: s.tab });
+}
+
+/** A tab Marrow opened: show it where it belongs. */
+async function opened(info: TabInfo | null): Promise<void> {
+  if (!info) return;
+  addTab(info);
+  const item = itemOfTab(info.tab);
+  // A spec that just came back (resume, new) may not be on the last board yet.
+  if (item && !cardOf(item)) state.board = await api.board();
+  if (item) {
+    state.lastTab.set(item, info.tab);
+    toolOpen(true);
+    if (state.sel?.kind !== 'item' || state.sel.id !== item) select({ kind: 'item', id: item });
+    showView(info.tab);
+    render();
+  } else select({ kind: 'loose', key: info.tab });
+}
+
+async function newSession(item: string): Promise<void> {
+  const it = cardOf(item);
+  if (!it) return;
+  await opened(await api.openClaude({ cwd: it.folder, item }));
+}
+
+actions.select = select;
+actions.closed = removeTab;
+actions.showSession = (s) => void showSession(s);
+actions.opened = (info) => void opened(info);
+actions.newSession = (item) => void newSession(item);
+actions.openArtifact = (item, key) => {
+  if (state.sel?.kind !== 'item' || state.sel.id !== item) {
+    select({ kind: 'item', id: item });
+    void pane.show(item).then(() => pane.openArtifact(key));
+    return;
+  }
+  void pane.openArtifact(key);
 };
 actions.refreshBoard = async () => {
   state.board = await api.board();
-  renderBoard();
-  renderTabs();
+  render();
 };
 
-// ---------- splitter ----------
+// ---------- the sessions tool window ----------
 
-const savedWidth = Number(localStorage.getItem('paneWidth'));
-if (savedWidth > 200) workView.style.setProperty('--pane-w', `${savedWidth}px`);
-splitter.addEventListener('mousedown', (e) => {
-  e.preventDefault();
-  const move = (ev: MouseEvent) => {
-    const r = workView.getBoundingClientRect();
-    const w = Math.min(Math.max(r.right - ev.clientX, 280), r.width - 300);
-    workView.style.setProperty('--pane-w', `${w}px`);
-    localStorage.setItem('paneWidth', String(Math.round(w)));
-    refitAll();
+let toolMin = localStorage.getItem('marrow.toolMin') === '1';
+function toolOpen(open: boolean): void {
+  toolMin = !open;
+  localStorage.setItem('marrow.toolMin', toolMin ? '1' : '0');
+}
+const savedH = Number(localStorage.getItem('marrow.toolH'));
+if (savedH > 80) center.style.setProperty('--tool-h', `${savedH}px`);
+
+function renderToolhead(): void {
+  const it = selectedItem();
+  if (!it) {
+    toolhead.replaceChildren();
+    return;
+  }
+  const list = sessionsOf(it.id);
+  const grip = h('div.tool-grip', { title: 'Drag to resize' });
+  grip.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const move = (ev: MouseEvent) => {
+      const r = center.getBoundingClientRect();
+      const hgt = Math.min(Math.max(r.bottom - ev.clientY - 30, 90), r.height - 160);
+      center.style.setProperty('--tool-h', `${hgt}px`);
+      localStorage.setItem('marrow.toolH', String(Math.round(hgt)));
+      refitAll();
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      refitAll();
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+  toolhead.replaceChildren(
+    grip,
+    h('span.tool-title', { text: `Sessions · ${it.key}` }),
+    ...list.map((s) =>
+      h(
+        'div.stab',
+        { class: s.tab && s.tab === state.view ? 'active' : '', 'data-session': s.key, title: `${s.name}\n${s.cwd}`, onclick: () => void showSession(s), onauxclick: (e: MouseEvent) => e.button === 1 && void closeSessionEntry(s) },
+        h('span.dot', { class: `s-${s.status}` }),
+        h('span.stab-name', { text: s.name }),
+        s.tab ? h('button.stab-x', { text: '×', title: 'Close session', onclick: (e: MouseEvent) => (e.stopPropagation(), void closeSessionEntry(s)) }) : h('span.tag', { text: 'outside' }),
+      ),
+    ),
+    h('button.stab-add', { text: '+', title: `New Claude session for ${it.key} (Ctrl+T)`, onclick: () => void newSession(it.id) }),
+    h('span.spacer'),
+    h('button.tool-toggle', { text: toolMin ? '▴ show' : '▾ hide', title: 'Show or hide the sessions (Ctrl+J)', onclick: () => (toolOpen(toolMin), render(), requestAnimationFrame(refitAll)) }),
+  );
+}
+
+// ---------- glance and welcome for a session without a spec ----------
+
+function renderLoose(s: SessionEntry): void {
+  const word = s.status === 'needs-input' ? 'Asks you something' : s.status === 'working' || s.status === 'starting' ? 'Working' : s.status === 'ended' ? 'Ended' : s.kind === 'shell' ? 'Shell' : s.tab ? 'Waits for you' : 'Runs outside Marrow';
+  const turn = async () => {
+    if (!s.session) return;
+    const r = await api.intake({ text: '', title: s.name, repo: s.cwd, gitignore: true });
+    if (!r.ok || !r.item) {
+      toast(r.error ?? 'Could not make a spec from this session.');
+      return;
+    }
+    await api.attach(s.session.id, r.item);
+    expand(r.item);
+    await actions.refreshBoard();
+    select({ kind: 'item', id: r.item });
+    toast(`${r.key} made from the session. The session belongs to it now.`);
   };
-  const up = () => {
-    document.removeEventListener('mousemove', move);
-    document.removeEventListener('mouseup', up);
-    refitAll();
-  };
-  document.addEventListener('mousemove', move);
-  document.addEventListener('mouseup', up);
-});
-window.addEventListener('resize', () => refitAll());
+  glance.replaceChildren(
+    h(
+      'section.ov-now.loose-now',
+      { 'data-tone': s.status === 'needs-input' ? 'you' : s.status === 'working' ? 'agent' : 'idle' },
+      h(
+        'div.ov-now-head',
+        {},
+        h('span.loose-ic', { text: s.kind === 'shell' ? '$' : '❯' }),
+        h('strong.ov-headline', { text: word }),
+        h('span.muted.small', { text: `${s.kind === 'shell' ? 'shell' : 'session'} without a spec · ${s.cwd}` }),
+        h('span.spacer'),
+        h(
+          'span.next-actions',
+          {},
+          s.kind === 'claude' && s.session ? h('button.mini', { text: 'Turn into a spec', title: 'Make a spec in this folder; the session and its history belong to it', onclick: () => void turn() }) : null,
+          !s.tab && s.session ? h('button.mini.primary', { text: 'Resume in Marrow', onclick: () => void showSession(s) }) : null,
+          s.tab ? h('button.mini', { text: 'Close', onclick: () => void closeSessionEntry(s) }) : null,
+        ),
+      ),
+    ),
+  );
+}
 
-// ---------- top bar ----------
+function renderWelcome(): void {
+  $('welcome').replaceChildren(
+    h(
+      'div.welcome-box',
+      {},
+      h('h2', { text: 'Pick a spec or a session on the left.' }),
+      h('p.muted', { text: 'Input holds what asks you something or waits for you. Working and parked stay on the quiet line below it.' }),
+      h(
+        'div.empty-actions',
+        {},
+        h('button.primary', { text: '+ New spec', onclick: () => newSpecDialog() }),
+        h('button', { text: 'Open…', onclick: () => void openDialog() }),
+        h('button', { text: '❯ Session', onclick: () => folderPicker('claude') }),
+      ),
+      h('p.muted.small', { text: 'Ctrl+K searches everything · Ctrl+Shift+N new spec · Ctrl+T new session · Ctrl+J sessions · Ctrl+Tab through Input' }),
+    ),
+  );
+}
 
+// ---------- the rest of the chrome ----------
+
+const looseSel = () => (state.sel?.kind === 'loose' ? allSessions().find((s) => s.key === (state.sel as { key: string }).key) : undefined);
+
+function renderCrumb(): void {
+  const it = selectedItem();
+  const loose = looseSel();
+  $('crumb').replaceChildren(
+    ...(it
+      ? [h('span.key', { text: it.key }), h('span.crumb-title', { text: it.title }), h('span.crumb-path', { text: it.worktree ?? it.repo })]
+      : loose
+        ? [h('span.key.loose', { text: loose.kind === 'shell' ? '$' : '❯' }), h('span.crumb-title', { text: loose.name }), h('span.crumb-path', { text: loose.cwd })]
+        : []),
+  );
+}
+
+function renderStatus(): void {
+  const all = entries();
+  const asks = all.filter((e) => e.state === 'asks').length;
+  const working = all.filter((e) => e.state === 'working').length;
+  const wip = wipCount(all);
+  const it = selectedItem();
+  $('status').replaceChildren(h('div.status-body', {},
+    h(
+      'button.st-item',
+      {
+        title: 'Show the first one that asks',
+        onclick: () => {
+          const e = all.find((x) => x.state === 'asks');
+          if (e) select(e.kind === 'item' ? { kind: 'item', id: e.id } : { kind: 'loose', key: e.id });
+        },
+      },
+      h('span.dot.e-asks'),
+      `${asks} asks`,
+    ),
+    h('span.st-item', {}, h('span.dot.e-working'), `${working} working`),
+    h('span.st-item', { class: wip > state.wipLimit ? 'over' : '', title: 'Work in progress against your limit (settings)', text: `WIP ${wip}/${state.wipLimit}` }),
+    h('span.spacer'),
+    it ? h('span.st-item', { text: `${it.branch || ''}${it.worktree ? ' · own worktree' : ''}` }) : null,
+    it ? h('span.st-item.path', { text: it.folder }) : null,
+  ));
+}
+
+function render(): void {
+  if (state.sel?.kind === 'item' && !selectedItem()) state.sel = null;
+  if (state.sel?.kind === 'loose' && !looseSel()) state.sel = null;
+  const it = selectedItem();
+  const loose = looseSel();
+  center.className = `center ${it ? 'mode-item' : loose ? 'mode-loose' : 'mode-empty'}${toolMin ? ' tool-min' : ''}${it && state.view === null ? ' no-term' : ''}`;
+  if (loose) renderLoose(loose);
+  if (!it && !loose) {
+    glance.replaceChildren();
+    renderWelcome();
+  }
+  if (it && state.view === null) termsHost.dataset.empty = sessionsOf(it.id).length ? 'Pick a session above.' : `No session for ${it.key}. + starts one; nothing starts on its own.`;
+  renderToolhead();
+  renderExplorer();
+  renderCrumb();
+  renderStatus();
+}
+
+// ---------- top bar and keys ----------
+
+$('new-spec').addEventListener('click', () => newSpecDialog());
+$('open-spec').addEventListener('click', () => void openDialog());
 $('new-claude').addEventListener('click', () => folderPicker('claude'));
 $('new-shell').addEventListener('click', () => folderPicker('shell'));
-$('new-item').addEventListener('click', () => intakeDialog());
-$('open-archive').addEventListener('click', () => void archiveDialog());
+$('search').addEventListener('click', () => palette(pane));
 $('open-settings').addEventListener('click', () => void settingsDialog());
+window.addEventListener('resize', () => refitAll());
 
 window.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   const inTerm = (document.activeElement as HTMLElement | null)?.closest('.term');
-  if (k === 'b' && !inTerm) activate('board');
-  else if (k === 't' && !e.shiftKey) folderPicker('claude');
-  else if (k === 't' && e.shiftKey) folderPicker('shell');
-  else if (k === 'n' && e.shiftKey) intakeDialog();
-  else if (k === 'w' && state.view !== 'board') void closeTab(state.view);
-  else if (k === 'tab') {
-    const views = ['board', ...state.order];
-    const i = views.indexOf(state.view);
-    activate(views[(i + (e.shiftKey ? views.length - 1 : 1)) % views.length]);
+  if (k === 'k' && !inTerm) palette(pane);
+  else if (k === 't' && !e.shiftKey) {
+    const it = selectedItem();
+    if (it) void newSession(it.id);
+    else folderPicker('claude');
+  } else if (k === 't' && e.shiftKey) folderPicker('shell');
+  else if (k === 'n' && e.shiftKey) newSpecDialog();
+  else if (k === 'j') {
+    toolOpen(toolMin);
+    render();
+    requestAnimationFrame(refitAll);
+  } else if (k === 'w' && state.view) {
+    const s = allSessions().find((x) => x.tab === state.view);
+    if (s) void closeSessionEntry(s);
+  } else if (k === 'tab') {
+    // Through Input, like Ctrl+Tab through editor tabs.
+    const list = entries().filter((x) => x.state !== 'working');
+    if (list.length === 0) return;
+    const cur = list.findIndex((x) => (x.kind === 'item' ? state.sel?.kind === 'item' && state.sel.id === x.id : state.sel?.kind === 'loose' && state.sel.key === x.id));
+    const n = list[(cur + (e.shiftKey ? list.length - 1 : 1) + list.length) % list.length];
+    select(n.kind === 'item' ? { kind: 'item', id: n.id } : { kind: 'loose', key: n.id });
   } else return;
   e.preventDefault();
 });
@@ -183,15 +357,8 @@ api.on((e: MainEvent) => {
   switch (e.kind) {
     case 'board': {
       state.board = e.board;
-      renderBoard();
-      renderTabs();
-      if (state.view !== 'board') {
-        const s = sessionOfTab(state.view);
-        if (s && state.focusOrder[0] !== s.session.id) noteFocus(s.session.id);
-        const item = itemOfTab(state.view);
-        workView.classList.toggle('no-pane', !item);
-        void pane.show(item);
-      }
+      if (state.sel?.kind === 'item') void pane.syncPhase();
+      render();
       break;
     }
     case 'pty-data':
@@ -202,18 +369,22 @@ api.on((e: MainEvent) => {
       if (t) {
         t.exited = true;
         termExited(e.tab, e.code);
-        renderTabs();
+        render();
       }
       break;
     }
     case 'tab-opened':
-      addTab(e.info, e.info.kind);
-      if (e.focus) activate(e.info.tab);
+      addTab(e.info);
+      if (e.focus) void opened(e.info);
+      else render();
       break;
-    case 'focus-tab':
-      activate(e.tab);
+    case 'focus-tab': {
+      const s = allSessions().find((x) => x.tab === e.tab);
+      if (s) void showSession(s);
       break;
+    }
     case 'doc':
+      docsChanged(e.item);
       void pane.onDocEvent(e.item, e.rel);
       break;
     case 'diff-changed':
@@ -243,14 +414,7 @@ api.on((e: MainEvent) => {
       const card = cardOf(e.item);
       if (!card) break;
       toast(`${card.key}: ${e.files} file${e.files === 1 ? '' : 's'} changed. Commit proposed, review the diff.`, [
-        {
-          label: 'Review',
-          primary: true,
-          run: () => {
-            pane.openDiffFor(e.item);
-            actions.openDocsTab(e.item);
-          },
-        },
+        { label: 'Review', primary: true, run: () => actions.openArtifact(e.item, CHANGES) },
         { label: 'Later', run: () => {} },
       ], 20000);
       break;
@@ -264,13 +428,17 @@ api.on((e: MainEvent) => {
   }
 });
 
+initReminders(() => renderExplorer());
 void initUsage();
 
 void (async () => {
+  state.wipLimit = (await api.settings()).wipLimit ?? 3;
   state.board = await api.board();
-  for (const t of await api.tabs()) addTab(t, t.kind);
-  renderBoard();
-  renderTabs();
+  for (const t of await api.tabs()) addTab(t);
+  // Start where it needs me: the first spec that asks; else nothing selected.
+  const first = entries().find((x) => x.state === 'asks' && x.kind === 'item');
+  if (first) select({ kind: 'item', id: first.id });
+  else render();
 })();
 
 // For the e2e tests: a read-only window into the UI state.

@@ -64,6 +64,17 @@ export interface Settings {
   notify: boolean;
   /** Editor for code links; empty = Rider, found by itself. */
   editor: string;
+  /** IDE-1: how many specs and sessions may ask or work at once before the quiet line turns red. */
+  wipLimit: number;
+}
+
+/** IDE-5: a spec-kit feature folder that isn't an item yet. */
+export interface SpecKitFound {
+  repo: string;
+  /** "specs/004-rss" */
+  dir: string;
+  title: string;
+  note: string;
 }
 
 export interface IntakePreview {
@@ -234,6 +245,10 @@ export interface CockpitApi {
   intake(o: { text: string; title: string; repo: string; gitignore: boolean; workflow?: string | null }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
   /** Looks for .work folders the board doesn't know yet (also runs by itself). */
   discover(): Promise<void>;
+  /** IDE-5: spec-kit features in the projects folder that aren't items yet. */
+  specKitFeatures(): Promise<SpecKitFound[]>;
+  /** IDE-5: makes a spec-kit feature an item that reads its specs/<dir>/ folder. */
+  openSpecKit(repo: string, dir: string): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
   logNote(item: string, text: string): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;

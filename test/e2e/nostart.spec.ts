@@ -1,21 +1,20 @@
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { card, launch, type Launched } from './app';
+import { card, launch, openSpec, type Launched } from './app';
 
 // COCKPITCOCKP-1: no sessions start on their own.
 
 let c: Launched;
 test.afterEach(async () => c?.close());
 
-/** Claude tabs only: a work item's docs tab is not a session. */
 const claudeTabs = (page: Launched['page']) => page.evaluate(() => [...(window as any).__cockpit.state.tabs.values()].filter((t: any) => t.kind === 'claude').length as number);
 const editorCalls = (data: string) => {
   const log = path.join(data, 'editor-calls.jsonl');
   return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { file: string }) : [];
 };
 
-test('a restart with open work items shows only the board (OPEN-3)', async () => {
+test('a restart with open specs shows only the explorer (OPEN-3)', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop' }, { key: 'K-2', repo: 'shop', phase: 'work' }, { key: 'K-3', repo: 'shop', noTicket: true }] });
   const { page } = c;
   await expect(card(page, 'K-3')).toHaveCount(1);
@@ -24,29 +23,20 @@ test('a restart with open work items shows only the board (OPEN-3)', async () =>
   expect(c.prompts()).toEqual([]);
 });
 
-test('an item created without text asks for a ticket; once ticket.md has text it offers /spec (OPEN-1, TICK-1, TICK-2)', async () => {
+test('a spec created without text asks for a ticket; once ticket.md has text it offers /spec (OPEN-1, TICK-1, TICK-2)', async () => {
   c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
   const { page } = c;
-  await page.click('#new-item');
-  await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
+  await page.click('#new-spec');
+  await page.fill('.intake input[placeholder^="Folder"]', 'shop');
   await page.fill('.intake input[placeholder^="Title"]', 'Fix login');
   await expect(page.locator('.intake .preview')).toContainText('SHOP-1');
-  await expect(page.locator('.intake .actions button')).toHaveText(['Cancel', 'Create']);
-  await page.screenshot({ path: test.info().outputPath('intake.png') });
+  await expect(page.locator('.intake .actions button')).toHaveText(['Cancel', 'Create', 'Create and start']);
   await page.click('.intake button:text-is("Create")');
 
-  const item = card(page, 'SHOP-1');
-  await expect(item.locator('.next-label')).toHaveText('No ticket yet');
-  await expect(item.locator('.next-actions button').first()).toHaveText('add ticket');
-  await expect(page.locator('button:has-text("start /spec")')).toHaveCount(0);
-  expect(await claudeTabs(page)).toBe(0);
-  await page.screenshot({ path: test.info().outputPath('card-no-ticket.png') });
-
-  // Opening it shows its docs: the overview says the same, still nothing starts.
-  await item.click();
-  await expect(page.locator('.ov-now')).toContainText('No ticket yet');
+  // It opens where it stands: the glance asks for a ticket, nothing starts.
+  await expect(card(page, 'SHOP-1').locator('.why')).toHaveText('no ticket');
+  await expect(page.locator('.glance .ov-now')).toContainText('No ticket yet');
   await expect(page.locator('.ov-act')).toHaveText('add ticket');
-  await page.screenshot({ path: test.info().outputPath('overview-no-ticket.png') });
   await expect(page.locator('button:has-text("start /spec")')).toHaveCount(0);
   expect(await claudeTabs(page)).toBe(0);
 
@@ -58,26 +48,26 @@ test('an item created without text asks for a ticket; once ticket.md has text it
   expect(await claudeTabs(page)).toBe(0);
 
   writeFileSync(ticket, 'Login fails after a password reset.\n');
-  await expect(page.locator('.ov-act')).toHaveText('start /spec', { timeout: 2000 });
-  await page.screenshot({ path: test.info().outputPath('overview-with-ticket.png') });
-  await page.click('.tab.board-tab');
-  await expect(item.locator('.next-actions button').first()).toHaveText('start /spec', { timeout: 2000 });
+  await expect(page.locator('.ov-act')).toHaveText('start /spec', { timeout: 3000 });
+  await expect(card(page, 'SHOP-1').locator('.why')).toHaveCount(0);
   expect(c.prompts()).toEqual([]);
 });
 
-test('opening a work item any way opens no Claude tab (OPEN-2)', async () => {
+test('opening a spec any way opens no Claude session (OPEN-2)', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop' }, { key: 'K-2', repo: 'shop', phase: 'work', docs: { 'spec.md': '# Spec\n' } }] });
   const { page } = c;
   for (const key of ['K-1', 'K-2']) {
-    await card(page, key).click();
-    await expect(page.locator('.pane-overview')).toBeVisible();
-    await page.click('.tab.board-tab');
-    await card(page, key).locator('button[title="Docs"]').click();
-    await page.click('.tab.board-tab');
-    await card(page, key).locator('button[title="Details: sessions, move to a step, log"]').click();
-    await page.click('.modal button:text-is("Docs")');
-    await page.click('.tab.board-tab');
+    await openSpec(page, key);
+    await page.locator(`.branch:has(> .node.spec[data-key="${key}"]) [data-art="#overview"]`).click();
+    await page.locator(`.branch:has(> .node.spec[data-key="${key}"]) [data-art="#changes"]`).click();
+    await card(page, key).hover();
+    await card(page, key).locator('.more').click();
+    await page.click('.menu-pop button:has-text("Details and log")');
+    await page.click('.modal button:text-is("Open spec")');
   }
+  await page.keyboard.press('Control+k');
+  await page.fill('.palette-q', 'K-2 spec');
+  await page.keyboard.press('Enter');
   await page.waitForTimeout(800);
   expect(await claudeTabs(page)).toBe(0);
   expect(c.prompts()).toEqual([]);
@@ -87,7 +77,7 @@ test('comments sent with no live session stay in the tray; only the toast button
   const SPEC = '# Spec\n\n## Login\n\nFirst paragraph about login.\n';
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'work', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
-  await card(page, 'K-1').click();
+  await openSpec(page, 'K-1');
   await page.click('.ov-strip .doc-link:has-text("spec")');
   await expect(page.locator('.pane-content')).toContainText('First paragraph about login.');
   await page.evaluate(() => {
@@ -109,7 +99,6 @@ test('comments sent with no live session stay in the tray; only the toast button
   await page.waitForTimeout(800);
   expect(await claudeTabs(page)).toBe(0);
   await expect(page.locator('.tray-list li')).toHaveCount(1);
-  await page.screenshot({ path: test.info().outputPath('comments-toast.png') });
 
   await t.locator('button:has-text("start session with comments")').click();
   await expect.poll(() => claudeTabs(page)).toBe(1);
@@ -117,4 +106,6 @@ test('comments sent with no live session stay in the tray; only the toast button
   expect(c.prompts()[0].prompt).toContain('What about SSO?');
   expect(c.prompts()[0].cwd.toLowerCase()).toBe(path.join(c.projects, 'shop').toLowerCase());
   await expect(page.locator('.tray-list li')).toHaveCount(0);
+  // The session sits under its spec.
+  await expect(page.locator('.stab')).toHaveCount(1);
 });

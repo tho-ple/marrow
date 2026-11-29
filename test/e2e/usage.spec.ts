@@ -18,24 +18,31 @@ function transcripts(): string {
   return dir;
 }
 
-test('the top bar shows the plan limits; the dialog shows them and where the tokens went', async () => {
+test('usage sits at the bottom left as two bars; opened, it says when they reset and where the tokens went (IDE-8)', async () => {
   const shots = process.env.COCKPIT_SHOTS;
   const c = await launch({ env: { COCKPIT_CLAUDE_PROJECTS: transcripts() }, setup: (data) => writeFileSync(path.join(data, 'rate-limits.json'), limits(34, 81)) });
   try {
-    const pill = c.page.locator('#usage-pill');
-    await expect(pill).toContainText('34%');
-    await expect(pill).toContainText('81%');
-    await expect(pill.locator('.pct.l-warn')).toHaveText('81%');
-    // No 5h / wk labels: the color says how close it is, the tooltip and a click say which is which.
-    await expect(pill).toHaveText('34%81%');
-    await expect(pill).toHaveAttribute('title', /5-hour limit: 34% used[\s\S]*Weekly limit: 81% used/);
-    if (shots) await c.page.locator('header.bar').screenshot({ path: path.join(shots, 'usage-pill.png') });
+    const panel = c.page.locator('#usage');
+    const rows = panel.locator('.u-row');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('5 h');
+    await expect(rows.nth(0)).toContainText('34%');
+    await expect(rows.nth(1).locator('.u-pct.l-warn')).toHaveText('81%');
+    await expect(rows.nth(0)).toHaveAttribute('title', /5 h: 34% used, resets/);
+    await expect(panel.locator('.u-more')).toHaveCount(0);
+    if (shots) await panel.screenshot({ path: path.join(shots, 'usage-panel.png') });
 
-    // Claude reports new limits: the pill follows without a reload.
+    // Claude reports new limits: the bars follow without a reload.
     writeFileSync(path.join(c.data, 'rate-limits.json'), limits(52, 82));
-    await expect(pill).toContainText('52%');
+    await expect(rows.nth(0)).toContainText('52%');
 
-    await pill.click();
+    // Opened: reset times and the top folders of the week.
+    await panel.click();
+    await expect(panel.locator('.u-reset')).toHaveCount(2);
+    await expect(panel.locator('.u-proj').first()).toContainText('cockpit');
+
+    // The details are one more click away.
+    await panel.locator('button:has-text("details")').click();
     const dlg = c.page.locator('.modal .usage');
     await expect(dlg.locator('.limit-row').first()).toContainText('52%');
     await expect(dlg.locator('.limit-row').first()).toContainText(/resets in (1h 5\dm|2h 0m)/);
@@ -46,18 +53,17 @@ test('the top bar shows the plan limits; the dialog shows them and where the tok
     await expect(projects.first()).toContainText('5.0k');
     await expect(projects.nth(1)).toContainText('kanban');
     await expect(dlg.locator('.usage-cols > div').nth(1)).toContainText('opus-5-5');
-    if (shots) await c.page.locator('.modal').screenshot({ path: path.join(shots, 'usage-dialog.png') });
   } finally {
     await c.close();
   }
 });
 
-test('without reported limits the pill just says Usage', async () => {
+test('without reported limits the bars are empty and opening says why', async () => {
   const c = await launch({ env: { COCKPIT_CLAUDE_PROJECTS: tmp('none') } });
   try {
-    await expect(c.page.locator('#usage-pill')).toHaveText('Usage');
-    await c.page.locator('#usage-pill').click();
-    await expect(c.page.locator('.modal .usage')).toContainText('No limits reported yet');
+    await expect(c.page.locator('#usage .u-pct')).toHaveText(['–', '–']);
+    await c.page.locator('#usage').click();
+    await expect(c.page.locator('#usage')).toContainText('No limits reported yet');
   } finally {
     await c.close();
   }

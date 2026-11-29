@@ -26,8 +26,9 @@ test('a Claude tab and a PowerShell tab work like a normal terminal: output, inp
   await page.fill('.picker input[type=text]', 'alpha');
   await page.click('.picker button.primary');
   await expect.poll(async () => (await tabIds(page)).length).toBe(2);
+  await expect.poll(() => activeView(page)).not.toBe(tab);
   const shell = await activeView(page);
-  await page.waitForFunction((t) => /PS .*>/.test((window as any).__cockpit.termText(t)), shell, { timeout: 30_000 });
+  await page.waitForFunction((t) => /PS [\s\S]*>/.test((window as any).__cockpit.termText(t)), shell, { timeout: 30_000 });
   await page.locator(`.term[data-tab="${shell}"] .xterm`).click();
   await page.keyboard.type('Write-Output ("cock" + "pit" + 42)');
   await page.keyboard.press('Enter');
@@ -39,19 +40,20 @@ test('closing a running tab asks first; closing an ended one does not', async ()
   const { page } = c;
   const tab = await openClaudeTab(page, 'beta');
 
-  await page.click(`.tab[data-tab="${tab}"] .tab-x`);
-  await expect(page.locator('.modal h2')).toHaveText('Close tab?');
+  // A session without a spec has the whole middle; Close sits in its glance.
+  await page.click('.glance button:text-is("Close")');
+  await expect(page.locator('.modal h2')).toHaveText('Close session?');
   await page.click('.modal button:has-text("Cancel")');
   expect(await tabIds(page)).toContain(tab);
-  await page.click(`.tab[data-tab="${tab}"] .tab-x`);
-  await page.click('.modal button:has-text("Close tab")');
+  await page.click('.glance button:text-is("Close")');
+  await page.click('.modal button.primary:has-text("Close")');
   await expect.poll(() => tabIds(page)).not.toContain(tab);
 
   const ended = await openClaudeTab(page, 'beta');
   await page.locator(`.term[data-tab="${ended}"] .xterm`).click();
   await page.keyboard.press('Control+C'); // the stub exits on ^C
   await waitForText(page, ended, 'process ended');
-  await page.click(`.tab[data-tab="${ended}"] .tab-x`);
+  await page.click('.glance button:text-is("Close")');
   await expect(page.locator('.modal')).toHaveCount(0);
   await expect.poll(() => tabIds(page)).not.toContain(ended);
   expect(await termText(page, ended)).toBe('');

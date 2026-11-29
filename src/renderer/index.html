@@ -14,24 +14,37 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <!-- IDE-1: Rider's anatomy. The spec is the solution, the agent's artifacts are the code. -->
     <header class="bar">
       <span class="brand"><img class="brand-mark" src="logo.svg" alt="" />Marrow</span>
-      <nav id="tabstrip" class="tabstrip" aria-label="Tabs"></nav>
-      <button id="new-claude" class="add" title="New Claude session (Ctrl+T)">+ Session</button>
-      <button id="new-shell" class="add" title="New shell tab (Ctrl+Shift+T)">+ Shell</button>
+      <span id="crumb" class="crumb"></span>
       <span class="spacer"></span>
-      <button id="usage-pill" class="usage-pill" title="Claude usage">Usage</button>
-      <button id="new-item" title="New or existing work item (Ctrl+Shift+N)">+ Work item</button>
-      <button id="open-archive" title="Archived work items and closed ad-hoc sessions">Archive</button>
+      <button id="search" class="search" title="Search specs, artifacts and sessions (Ctrl+K)">Search specs, artifacts, sessions <kbd>Ctrl K</kbd></button>
       <button id="open-settings" title="Settings">⚙</button>
     </header>
-    <main class="views">
-      <section id="board-view" class="board"></section>
-      <section id="work-view" class="work hidden">
+    <main class="ide">
+      <aside id="explorer" class="explorer">
+        <div class="ex-head">
+          <span class="ex-title">Specs</span>
+          <span class="spacer"></span>
+          <button id="new-spec" title="New spec from a prompt (Ctrl+Shift+N)">+ New</button>
+          <button id="open-spec" title="Resume a parked spec, open a spec-kit feature or a closed session">Open…</button>
+          <button id="new-claude" title="Claude session without a spec (Ctrl+T)">❯ Session</button>
+          <button id="new-shell" title="Shell without a spec (Ctrl+Shift+T)">$</button>
+        </div>
+        <div id="tree" class="tree" role="tree"></div>
+        <div id="usage" class="usage-panel" title="Claude usage: click for more"></div>
+      </aside>
+      <section id="center" class="center mode-empty">
+        <div id="glance" class="glance"></div>
+        <nav id="doctabs" class="doctabs" aria-label="Open artifacts"></nav>
+        <div id="pane-host" class="pane-host"></div>
+        <div id="toolhead" class="toolhead"></div>
         <div id="terms" class="terms"></div>
-        <div id="splitter" class="splitter" title="Drag to resize"></div>
+        <div id="welcome" class="welcome"></div>
       </section>
     </main>
+    <footer id="status" class="status"></footer>
     <div id="modal-root"></div>
     <div id="toasts" class="toasts" aria-live="polite"></div>
     <script src="renderer.js"></script>

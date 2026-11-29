@@ -9,9 +9,10 @@ import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
 import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
-import { phaseDone } from './board';
+import { ownWorktree, phaseDone } from './itemActions';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
+import { sessionsOf } from './entries';
 import { toast } from './ui';
 import { workflowReport, workflowStarter } from './workflows';
 
@@ -59,13 +60,16 @@ const isTask = (rel: string) => /\/task\.md$/i.test(rel);
 let seq = 0;
 const newId = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`;
 
+/** Artifact tab keys besides docs (which use their repo-relative path). */
+export const CHANGES = '#changes';
+const label = (key: string) => (key === OVERVIEW ? 'Overview' : key === CHANGES ? 'Changes' : key.split('/').pop()!.replace(/\.md$/i, ''));
+
+/**
+ * IDE-2: the editor area. The active spec's artifacts open as tabs (Overview, its docs,
+ * Changes); the headline and strip sit above them in the glance bar.
+ */
 export class Pane {
   readonly el: HTMLElement;
-  private title = h('div.pane-title');
-  private overviewBtn = h('button.pane-overview', { text: 'Overview', title: 'Where the work item is: its step, what happened last, the docs the agent wrote and the log' });
-  private diffBtn = h('button.pane-diff', { text: 'Changes', title: 'Live diff of the working tree against the work item’s base, with what the docs say about each file' });
-  private specLabel = h('button.pane-spec', { text: 'Spec', title: 'spec.md, while it waits for your approval' });
-  private specDoneBtn = h('button.mini.primary.pane-spec-done', { text: '✓ approve spec', title: 'The spec is agreed: the item moves to work. Nothing starts on its own.' });
   private scroll = h('div.pane-scroll');
   private content = h('article.pane-content');
   private tray = h('div.pane-tray');
@@ -78,28 +82,35 @@ export class Pane {
   mode: 'doc' | 'diff' | 'overview' = 'overview';
   diffLayout: 'inline' | 'side' = 'inline';
   lastInteraction: number | null = null;
-  /** Spec phase: the pane shows spec.md only (see isSpecPhase). */
+  /** Spec phase: the spec opens first (see isSpecPhase). */
   specMode = false;
   private docs: PaneDoc[] = [];
   private lastDoc = new Map<string, string>();
+  /** Open artifact tabs per item, in order. */
+  private open = new Map<string, string[]>();
   private comments = new Map<string, Comment[]>();
   private load = 0;
+  private glanceLoad = 0;
   private whyTarget: HTMLElement | null = null;
   /** The diff scope I picked; null: Cockpit picks (the next commit when there is one). */
   private diffWant: DiffScope | null = null;
   private startDiff: string | null = null;
-  /** The shown item's step and session states, last time the overview drew them. */
+  /** The shown item's step and session states, last time the glance drew them. */
   private liveSig = '';
   /** The proposed-commit box per work item, kept so a typed message survives live refreshes. */
   private commits = new Map<string, { el: HTMLElement; msg: HTMLTextAreaElement; head: HTMLElement; info: HTMLElement; edited: boolean }>();
 
-  constructor() {
+  constructor(
+    private glance: HTMLElement,
+    private tabs: HTMLElement,
+    /** Told whenever the open artifact or the item's docs change (the explorer marks them). */
+    private changed: () => void = () => {},
+  ) {
     this.scroll.append(this.content);
     this.el = h(
-      'aside.pane',
+      'div.pane',
       // CHROME-2: clicking anywhere in the pane gives it focus, so its top edge lights up.
       { tabindex: '-1' },
-      h('header.pane-head', {}, this.title, h('nav.pane-tabs', {}, this.overviewBtn, this.specLabel, this.diffBtn), h('span.spacer'), this.specDoneBtn),
       this.scroll,
       this.tray,
       this.selBtn,
@@ -110,13 +121,6 @@ export class Pane {
     this.scroll.addEventListener('scroll', touch, { passive: true });
     this.el.addEventListener('mousedown', touch);
     this.el.addEventListener('keydown', touch);
-    this.diffBtn.addEventListener('click', () => void (this.mode === 'diff' ? this.openOverview() : this.openDiff()));
-    this.overviewBtn.addEventListener('click', () => void this.openOverview());
-    this.specLabel.addEventListener('click', () => void this.openDoc(this.specRel()));
-    this.specDoneBtn.addEventListener('click', () => {
-      const card = this.item ? cardOf(this.item) : undefined;
-      if (card) void phaseDone(card);
-    });
     this.content.addEventListener('click', (e) => this.onClick(e));
     this.content.addEventListener('mouseup', () => setTimeout(() => this.onSelect(), 0));
     this.content.addEventListener('mouseover', (e) => this.onHover(e));
@@ -132,6 +136,39 @@ export class Pane {
     });
   }
 
+  /** The artifact shown now: OVERVIEW, CHANGES or a doc's path. */
+  current(): string | null {
+    if (!this.item) return null;
+    return this.mode === 'overview' ? OVERVIEW : this.mode === 'diff' ? CHANGES : this.rel;
+  }
+
+  /** The item's docs as last listed (for the explorer and Ctrl+K). */
+  docList(): PaneDoc[] {
+    return this.docs;
+  }
+
+  /** Opens an artifact of the shown item by its key. */
+  async openArtifact(key: string): Promise<void> {
+    if (key === OVERVIEW) return this.openOverview();
+    if (key === CHANGES) return this.openDiff();
+    return this.openDoc(key);
+  }
+
+  private keep(key: string): void {
+    if (!this.item) return;
+    const list = this.open.get(this.item) ?? [OVERVIEW];
+    if (!list.includes(key)) list.push(key);
+    this.open.set(this.item, list);
+  }
+
+  private async closeArtifact(key: string): Promise<void> {
+    if (!this.item || key === OVERVIEW) return;
+    const list = (this.open.get(this.item) ?? [OVERVIEW]).filter((k) => k !== key);
+    this.open.set(this.item, list);
+    if (this.current() === key) await this.openArtifact(list[list.length - 1] ?? OVERVIEW);
+    else this.renderList();
+  }
+
   // ---------- which work item ----------
 
   async show(item: string | null): Promise<void> {
@@ -145,13 +182,17 @@ export class Pane {
     this.diffWant = null;
     this.rel = null;
     this.mode = 'overview';
-    this.el.classList.toggle('hidden', !item);
-    if (!item) return;
+    this.liveSig = '';
+    if (!item) {
+      this.glance.replaceChildren();
+      this.tabs.replaceChildren();
+      return;
+    }
     const card = cardOf(item);
-    this.title.replaceChildren(h('strong', { text: card?.key ?? '' }), ' ', h('span', { text: card?.title ?? '' }));
     this.specMode = isSpecPhase(card?.phase);
     await this.refreshList();
     await this.openStart();
+    if (this.mode !== 'overview') await this.refreshGlance();
     this.renderTray();
   }
 
@@ -191,6 +232,7 @@ export class Pane {
     this.liveSig = live;
     if (spec === this.specMode) {
       if (moved && this.mode === 'overview') await this.openOverview(true);
+      else if (moved) await this.refreshGlance();
       return;
     }
     await this.leaveDoc();
@@ -207,13 +249,43 @@ export class Pane {
     this.renderList();
   }
 
-  /** Overview and Changes; while the spec waits for my approval also Spec, with the approve button. */
+  /** The artifact tabs of the shown item: Overview first, then what I opened, in order. */
   private renderList(): void {
-    this.specLabel.classList.toggle('hidden', !this.specMode);
-    this.specDoneBtn.classList.toggle('hidden', !this.specMode || !this.specRel() || !this.item || !cardOf(this.item));
-    this.diffBtn.classList.toggle('active', this.mode === 'diff');
-    this.overviewBtn.classList.toggle('active', this.mode === 'overview');
-    this.specLabel.classList.toggle('active', this.mode === 'doc' && !!this.rel && isSpecDoc(this.rel));
+    if (!this.item) return;
+    const cur = this.current();
+    const list = this.open.get(this.item) ?? [OVERVIEW];
+    if (cur && !list.includes(cur)) list.push(cur);
+    this.open.set(this.item, list);
+    this.tabs.replaceChildren(
+      ...list.map((key) => {
+        const changed = this.docs.find((d) => d.rel === key)?.changed ?? false;
+        return h(
+          'div.doctab',
+          {
+            class: `${key === cur ? 'active' : ''} ${key === OVERVIEW ? 'k-overview' : key === CHANGES ? 'k-changes' : 'k-doc'}`,
+            'data-key': key,
+            title: key.startsWith('#') ? label(key) : key,
+            tabindex: 0,
+            onclick: () => void this.openArtifact(key),
+            onauxclick: (e: MouseEvent) => e.button === 1 && void this.closeArtifact(key),
+            onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && void this.openArtifact(key),
+          },
+          h('span.doctab-label', { text: label(key) }),
+          changed ? h('span.chg', { text: '●', title: 'changed since you last read it' }) : null,
+          key === OVERVIEW
+            ? null
+            : h('button.doctab-x', {
+                text: '×',
+                title: 'Close',
+                onclick: (e: MouseEvent) => {
+                  e.stopPropagation();
+                  void this.closeArtifact(key);
+                },
+              }),
+        );
+      }),
+    );
+    this.changed();
   }
 
   /** A button that opens a doc, with the mark when it changed since I last read it (WS-7). */
@@ -265,6 +337,7 @@ export class Pane {
     const top = sameDoc ? this.scroll.scrollTop : 0;
     const openDetails = sameDoc ? [...this.content.querySelectorAll('details')].map((d) => d.open) : null;
     this.rel = rel;
+    this.keep(rel);
     if (!this.specMode) this.lastDoc.set(this.item, rel);
     this.renderDoc(doc);
     if (openDetails) this.content.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? d.open));
@@ -353,26 +426,33 @@ export class Pane {
       return;
     }
     const top = keep ? this.scroll.scrollTop : 0;
+    this.renderGlance(o);
     this.renderOverview(o);
     this.scroll.scrollTop = top;
     await this.linkCode(this.content.querySelector<HTMLElement>('.ov'), n);
   }
 
-  private renderOverview(o: OverviewView): void {
+  /** Redraws the glance bar (headline, the one thing to do, the strip) without touching the editor. */
+  async refreshGlance(): Promise<void> {
+    if (!this.item) return;
+    const n = ++this.glanceLoad;
+    const item = this.item;
+    const o = await api.overview(item);
+    if (n !== this.glanceLoad || item !== this.item || !o) return;
+    this.renderGlance(o);
+  }
+
+  private renderGlance(o: OverviewView): void {
     const f = o.front;
     const card = this.item ? cardOf(this.item) : undefined;
     const live = card?.sessions ?? [];
-    const sanitized = (html: string) => {
-      const d = h('div.markdown.small-md');
-      d.innerHTML = DOMPurify.sanitize(html);
-      return d;
-    };
-    const fromLink = (rel: string, text = rel.split('/').pop()!) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text });
+
     const startSession = async () => card && actions.opened(await api.startStep(card.id));
     const goToSession = () => {
-      const s = live.find((x) => x.status === 'needs-input' && x.tab) ?? live.find((x) => x.tab);
-      if (s?.tab) actions.activate(s.tab);
-      else toast('The session runs outside Marrow.');
+      const own = sessionsOf(this.item);
+      const s = own.find((x) => x.status === 'needs-input') ?? own.find((x) => x.tab) ?? own[0];
+      if (s) actions.showSession(s);
+      else toast('No session for this spec.');
     };
 
     // ---- 1. the headline: whose turn it is, with the one thing to do about it ----
@@ -387,8 +467,13 @@ export class Pane {
     };
     const buttons: HTMLElement[] = [];
     if (card && hl.action) buttons.push(h('button.mini.primary.ov-act', { text: act[hl.action][0], 'data-action': hl.action, onclick: () => void act[hl.action!][1]() }));
-    if (card && f.phase === 'work') buttons.push(h('button.mini', { text: '✓ done', title: 'The work item is finished', onclick: () => void phaseDone(card) }));
-    if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => actions.opened(await api.continueItem(card.id)) }));
+    // The next step is always one click, like on the old card: /spec again, or a work session.
+    const n = card?.next;
+    if (card && n && (n.kind === 'skill' || n.kind === 'prompt') && hl.action !== 'start-spec' && hl.action !== 'start-session')
+      buttons.push(h('button.mini', { text: n.kind === 'skill' ? 'start /spec' : 'start session', 'data-action': 'start', title: `New Claude session in ${card.folder}: ${n.command}`, onclick: startSession }));
+    if (card && f.phase === 'spec' && hl.action !== 'approve-spec') buttons.push(h('button.mini', { text: '✓ approve spec', 'data-action': 'approve', title: 'The spec is agreed: the agent may build it. Nothing starts on its own.', onclick: () => void phaseDone(card) }));
+    if (card && f.phase === 'work') buttons.push(h('button.mini', { text: '✓ done', 'data-action': 'done', title: 'The spec is finished', onclick: () => void phaseDone(card) }));
+    if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', 'data-action': 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => actions.opened(await api.continueItem(card.id)) }));
     const latest = o.latest;
     const now = h(
       'section.ov-now',
@@ -435,9 +520,32 @@ export class Pane {
         return h('li', {}, i ? h('span.ov-sep', { text: '›' }) : null, el);
       }),
     );
-    const stepsNote = o.stepsError ? h('p.small.warn', { text: `Your steps didn’t load: ${o.stepsError}` }) : null;
+    const stepsNote = o.stepsError ? h('span.small.warn', { text: `Your steps didn’t load: ${o.stepsError}` }) : null;
+    // Parallel specs in one folder: their uncommitted changes mix. One click gives this one its own worktree.
+    const busy = card && card.sessions.length && card.sharesWith.length ? state.board.items.filter((x) => card.sharesWith.includes(x.key) && x.sessions.length > 0).map((x) => x.key) : [];
+    const side = busy.length
+      ? h(
+          'div.side-by-side',
+          { title: `${f.key} and ${busy.join(', ')} change files in the same folder: their uncommitted changes land in one commit.` },
+          h('span', { text: `same folder as ${busy.join(', ')}` }),
+          h('button.mini', { text: 'own worktree', onclick: () => card && void ownWorktree(card) }),
+        )
+      : null;
+    this.glance.replaceChildren(now, h('div.glance-strip', {}, strip, stepsNote, side));
+  }
 
-    // ---- 3. drill down: folded, each remembers whether I keep it open ----
+  /** The Overview artifact: what it is, my checks, the hand-off, the workflow and the log. */
+  private renderOverview(o: OverviewView): void {
+    const f = o.front;
+    const card = this.item ? cardOf(this.item) : undefined;
+    const sanitized = (html: string) => {
+      const d = h('div.markdown.small-md');
+      d.innerHTML = DOMPurify.sanitize(html);
+      return d;
+    };
+    const fromLink = (rel: string, text = rel.split('/').pop()!) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text });
+
+    // ---- drill down: folded, each remembers whether I keep it open ----
     const b = o.brief;
     const whatBody = b.summaryHtml ? sanitized(b.summaryHtml) : null;
     if (whatBody) whatBody.classList.add('ov-what-body');
@@ -491,17 +599,6 @@ export class Pane {
       ),
     );
 
-    const docs = o.gists.length
-      ? h(
-          'div.ov-docs',
-          {},
-          h(
-            'ul.ov-doclist',
-            {},
-            o.gists.map((g) => h('li', {}, this.docButton(g.rel, g.name.replace(/\.md$/i, '')), h('div.ov-gist', {}, h('span.ov-gist-title', { text: g.title }), g.gist ? h('span.muted', { text: g.gist }) : null))),
-          ),
-        )
-      : h('p.muted.small', { text: 'No docs yet.' });
 
     const handoff =
       o.handoff && (o.handoff.next || o.handoff.open)
@@ -549,17 +646,13 @@ export class Pane {
         'div.ov',
         {},
         h('h1.ov-title', {}, h('span.key', { text: f.key }), ' ', f.title),
-        h('div.ov-meta', {}, h('span.ov-step', { text: f.phase }), f.branch ? h('span', { text: `${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
-        now,
-        strip,
-        stepsNote,
+        h('div.ov-meta', {}, h('span.ov-step', { text: f.phase }), f.branch ? h('span', { text: `${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo }), f.speckit ? h('span.tag', { text: `spec-kit · ${f.speckit}` }) : null),
         h(
           'div.ov-secs',
           {},
           o.workflow ? wfSection : null,
           this.section('what', 'What it is', null, what),
           this.section('checks', 'Checks', o.checks.length ? `${nDone}/${o.checks.length}` : null, checks),
-          this.section('docs', 'Docs', o.gists.length ? String(o.gists.length) : null, docs),
           handoff ? this.section('handoff', 'Hand-off', null, handoff) : null,
           o.workflow ? null : wfSection,
           this.section('log', 'Log', o.log.length ? String(o.log.length) : null, timeline),
@@ -585,7 +678,8 @@ export class Pane {
   private section(id: string, title: string, count: string | null, body: HTMLElement): HTMLElement {
     const key = `cockpit.ov.open.${id}`;
     const det = h('details.ov-sec', { 'data-sec': id }, h('summary', {}, h('span.ov-sec-title', { text: title }), count ? h('span.ov-sec-count', { text: count }) : null), body) as HTMLDetailsElement;
-    det.open = localStorage.getItem(key) === '1';
+    const kept = localStorage.getItem(key);
+    det.open = kept === null ? id !== 'log' : kept === '1';
     det.addEventListener('toggle', () => localStorage.setItem(key, det.open ? '1' : '0'));
     return det;
   }
@@ -623,7 +717,7 @@ export class Pane {
       }
     }
     const note = marked > 0 ? h('p.changed-note', { text: `Changed since you last read it: ${marked} part${marked === 1 ? '' : 's'} highlighted.` }) : null;
-    const path = h('p.path', {}, h('a.back', { href: '#', 'data-back': '', title: 'Back to the overview', text: '← Overview' }), h('span', { text: ` · ${doc.rel}` }), this.sizeTag(doc));
+    const path = h('p.path', {}, h('span', { text: doc.rel }), this.sizeTag(doc));
     this.content.replaceChildren(...([path, note, meta, body].filter(Boolean) as HTMLElement[]));
   }
 
@@ -694,6 +788,7 @@ export class Pane {
     const decision = autoOpen(rel, card?.key ?? null, this.lastInteraction, Date.now());
     if (decision === 'ignore') return;
     await this.refreshList();
+    if (this.mode !== 'overview') void this.refreshGlance();
     if (this.mode === 'diff') return;
     if (this.specMode && isSpecDoc(rel)) {
       // The spec comes into view as it is written, unless I'm reading something.
@@ -832,7 +927,8 @@ export class Pane {
     const target = sendTarget(state.focusOrder, own, card?.repo ?? '');
     if (target.kind === 'session') {
       await api.sendPrompt(target.tab, prompt);
-      actions.activate(target.tab);
+      const s = sessionsOf(this.item).find((x) => x.tab === target.tab);
+      if (s) actions.showSession(s);
       toast(`Sent ${list.length} comment${list.length === 1 ? '' : 's'} to the session.`);
       this.comments.set(this.item, []);
       this.renderTray();
@@ -930,6 +1026,7 @@ export class Pane {
     if (!this.item) return;
     await this.leaveDoc();
     this.mode = 'diff';
+    this.keep(CHANGES);
     this.renderList();
     api.watchDiff(this.item);
     await this.renderDiff();

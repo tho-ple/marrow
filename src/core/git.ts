@@ -187,3 +187,15 @@ export async function addWorktree(repo: string, folder: string, branch: string):
   }
   return { ok: true };
 }
+
+/** IDE-4: a new spec can start in a folder that doesn't exist yet: it becomes an empty repo. */
+export async function initRepo(folder: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await mkdir(folder, { recursive: true });
+  } catch (e) {
+    return { ok: false, error: `Can't create ${folder}: ${(e as Error).message}` };
+  }
+  if (await isGitRepo(folder)) return { ok: true };
+  const r = await git(folder, ['init', '-b', 'main']);
+  return r.ok ? { ok: true } : { ok: false, error: r.err.trim() || 'git init failed' };
+}

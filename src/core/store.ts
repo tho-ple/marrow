@@ -553,6 +553,18 @@ export class Store {
     return true;
   }
 
+  /** Front-matter values set from outside a step (IDE-5: where a spec-kit item reads its feature). */
+  async setFrontOf(item: string, values: Record<string, string>): Promise<boolean> {
+    const st = this.items.get(item);
+    if (!st) return false;
+    const md = setFront(await this.freshTask(st), values);
+    await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
+    st.md = md;
+    st.front = { ...st.front, ...values, phase: normalizePhase(values.phase ?? st.front.phase) };
+    this.emit({ kind: 'changed' });
+    return true;
+  }
+
   // ---------- discovery: every .work folder is a work item, however it was made ----------
 
   private workRoots = new Map<string, () => void>();

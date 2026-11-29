@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { activeView, card, launch, waitForText, type Launched } from './app';
+import { activeView, glanceButton, launch, openSpec, waitForText, type Launched } from './app';
 
 let c: Launched;
 test.afterEach(async () => c?.close());
@@ -28,7 +28,9 @@ test('a step that leaves code changed proposes a commit; I tick what I viewed an
   const repo = path.join(c.projects, 'shop');
 
   // A step runs and changes code (written here, as the session would), then ends.
-  await card(page, 'K-1').locator('button:has-text("start")').click();
+  await openSpec(page, 'K-1');
+  await glanceButton(page, 'start session').click();
+  await expect.poll(() => activeView(page)).not.toBeNull();
   const tab = await activeView(page);
   await waitForText(page, tab, 'stub got: Work on K-1: build it from .work/K-1/spec.md.');
   writeFileSync(path.join(repo, 'src', 'orders.ts'), 'export const orders = [];\nexport const toCsv = () => "";\n');

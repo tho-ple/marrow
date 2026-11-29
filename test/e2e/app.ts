@@ -71,7 +71,7 @@ export async function launch(o: { items?: ItemFixture[]; env?: Record<string, st
   });
   const app = await _electron.launch({ args: [ROOT], cwd: ROOT, env });
   const page = await app.firstWindow();
-  await page.waitForSelector('.lanes');
+  await page.waitForSelector('.tree-body');
   return {
     app,
     page,
@@ -94,6 +94,9 @@ export async function launch(o: { items?: ItemFixture[]; env?: Record<string, st
 
 export const termText = (page: Page, tab: string) => page.evaluate((t) => (window as any).__cockpit.termText(t) as string, tab);
 export const activeView = (page: Page) => page.evaluate(() => (window as any).__cockpit.state.view as string);
+
+/** A button in the glance above the spec's artifacts (headline action, done, continue…). */
+export const glanceButton = (page: Page, text: string) => page.locator('.glance .next-actions button', { hasText: text });
 export const tabIds = (page: Page) => page.evaluate(() => [...(window as any).__cockpit.state.order] as string[]);
 
 /** Opens a Claude (stub) tab in a project folder through the folder picker. */
@@ -120,12 +123,19 @@ export async function waitForText(page: Page, tab: string, text: string, timeout
   await page.waitForFunction(([t, s]) => ((window as any).__cockpit.termText(t) as string).includes(s), [tab, text] as const, { timeout });
 }
 
-/** A work item in the sidebar next to the board. */
+/** A spec in the explorer (IDE-1). */
 export function card(page: Page, key: string) {
-  return page.locator(`.item[data-key="${key}"]`);
+  return page.locator(`.node.spec[data-key="${key}"]`);
 }
 
-/** The session cards on the board that belong to a work item ('' for none). */
+/** Opens a spec in the middle: its glance, artifacts and sessions. */
+export async function openSpec(page: Page, key: string): Promise<void> {
+  await card(page, key).click();
+  await page.waitForSelector(`.center.mode-item`);
+  await page.waitForFunction((k) => document.querySelector('#crumb .key')?.textContent === k, key);
+}
+
+/** A spec's sessions in the explorer, or ('') the sessions without a spec. */
 export function sessionCards(page: Page, key: string) {
-  return page.locator(`.card[data-key="${key}"]`);
+  return key ? page.locator(`.branch:has(> .node.spec[data-key="${key}"]) .node.session`) : page.locator('.node.loose');
 }

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { card, launch, type Launched } from './app';
+import { launch, openSpec, type Launched } from './app';
 
 let c: Launched;
 test.afterEach(async () => c?.close());
@@ -30,7 +30,7 @@ test('a big archive does not slow the board: ready in under a second, watching o
   });
   const { page, app } = c;
   const started = Date.now();
-  await expect(page.locator('.item')).toHaveCount(20);
+  await expect(page.locator('.node.spec')).toHaveCount(20);
   const boardMs = Date.now() - started;
   console.log(`board ready ${boardMs} ms after the window opened; app start to board: ${Date.now() - t0} ms`);
   expect(boardMs).toBeLessThan(1000);
@@ -64,15 +64,14 @@ test('no request leaves the PC: every screen with a recording proxy sees nothing
       ],
     });
     const { page } = c;
-    await card(page, 'K-1').locator('button[title="Docs"]').click();
+    await openSpec(page, 'K-1');
     await page.click('.ov-strip .doc-link:has-text("spec")');
     await expect(page.locator('.pane-content pre.mermaid svg')).toHaveCount(1);
-    await page.click('.pane-diff');
+    await page.locator('[data-art="#changes"]').click();
     await expect(page.locator('.diff-bar, .pane-content .muted').first()).toBeVisible();
-    await page.click('.tab.board-tab');
-    await page.click('#open-archive');
+    await page.click('#open-spec');
     await page.keyboard.press('Escape');
-    await page.click('#new-item');
+    await page.click('#new-spec');
     await page.fill('textarea.intake-text','ABC-1 Something\nAcceptance criteria\n- works');
     await page.keyboard.press('Escape');
     // Something that would load from the web, if anything could.

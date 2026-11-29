@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { card, launch, type Launched } from './app';
+import { launch, openSpec, type Launched } from './app';
 
 let c: Launched;
 test.afterEach(async () => c?.close());
@@ -9,15 +9,18 @@ test.afterEach(async () => c?.close());
 const item = { key: 'APP-1', repo: 'app', phase: 'work', docs: { 'ticket.md': '# Bump yaml\n\nUpdate yaml to the latest version.\n' } };
 
 async function openOverview(page: Launched['page']) {
-  await card(page, 'APP-1').locator('button[title="Docs"]').click();
-  await expect(page.locator('.pane-overview.active')).toHaveCount(1);
+  await openSpec(page, 'APP-1');
+  await page.locator('[data-art="#overview"]').click();
+  await expect(page.locator('.doctab.k-overview.active')).toHaveCount(1);
 }
+/** The overview's sections start open now; this keeps one open whatever I did before. */
+const openSection = (page: Launched['page'], id: string) => page.locator(`details.ov-sec[data-sec="${id}"]`).evaluate((d) => ((d as HTMLDetailsElement).open = true));
 
 test('the editor shows a workflow as a column from the prompt to the report, and saves what I change', async () => {
   c = await launch({ items: [item] });
   const { page } = c;
   await openOverview(page);
-  await page.click('details.ov-sec[data-sec="workflow"] > summary');
+  await openSection(page, 'workflow');
   await page.click('.wf-starter button:has-text("edit workflows")');
 
   // The default one is there on first start: steps, checks with a loop, a gate.
@@ -82,7 +85,7 @@ test('a run: the agent gets one line, works, and Marrow re-runs the checks and r
   });
   const { page } = c;
   await openOverview(page);
-  await page.click('details.ov-sec[data-sec="workflow"] > summary');
+  await openSection(page, 'workflow');
   await expect(page.locator('.wf-pick option')).toHaveText(['Quick update · automated']);
   await page.click('.wf-starter button:has-text("run")');
 
@@ -93,7 +96,6 @@ test('a run: the agent gets one line, works, and Marrow re-runs the checks and r
   expect(snap).toContain('3. [tests] Check: Tests pass.');
 
   // What the agent writes as it goes: done, and it says the tests pass.
-  await page.click('.tab.board-tab');
   await openOverview(page);
   writeFileSync(path.join(dir, 'run.md'), '- [x] update · yaml 2.8 → 2.9\n- [x] types\n- [x] tests · all green\n');
   await expect(page.locator('.ov-strip .chip')).toHaveText([/update/, /Types are clean/, /Tests pass/, /Changelog read/]);
@@ -120,14 +122,15 @@ test('a run: the agent gets one line, works, and Marrow re-runs the checks and r
   await page.screenshot({ path: path.join('test-results', 'workflow-report.png') });
 });
 
-test('a new work item can start with a workflow instead of /spec: one prompt, then it runs', async () => {
+test('a new spec can start with a workflow instead of /spec: one prompt, then it runs', async () => {
   c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
   const { page } = c;
-  await page.click('#new-item');
-  await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
+  await page.click('#new-spec');
+  await page.fill('.intake input[placeholder^="Folder"]', 'shop');
   await page.fill('textarea.intake-text', 'Update yaml to the latest version.');
-  await expect(page.locator('.intake-start option')).toHaveCount(2);
-  await page.locator('.intake-start').selectOption({ label: 'workflow: Dependency update · automated · stops only on a failed check' });
+  await expect(page.locator('.intake-start option')).toHaveCount(1);
+  await page.locator('.intake-start').selectOption({ label: 'Dependency update · automated · stops only on a failed check' });
+  await expect(page.locator('.tpl[data-start="workflow"]')).toHaveClass(/on/);
   await page.screenshot({ path: path.join('test-results', 'workflow-intake.png') });
   await page.click('.intake button:has-text("Create and start")');
   await expect.poll(() => c.prompts().map((p) => p.prompt)).toContain('Run the workflow "Dependency update" for SHOP-1: follow "How to run" in .work/SHOP-1/workflow.md.');

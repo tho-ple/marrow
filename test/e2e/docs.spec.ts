@@ -1,20 +1,21 @@
 import { expect, test } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { activeView, card, launch, openClaudeTab, waitForText, type Launched } from './app';
+import { activeView, glanceButton, launch, openClaudeTab, openSpec, waitForText, type Launched } from './app';
 
 let c: Launched;
 test.afterEach(async () => c?.close());
 
 const SPEC = '# Spec\n\n## Terminal\n\nFirst paragraph about tabs.\n\nSecond paragraph about closing.\n\n```ts\nconst answer = 42;\n```\n\n```mermaid\ngraph TD; A-->B\n```\n';
+const tab = (page: Launched['page'], text: string) => page.locator('.doctab', { hasText: text });
 
 test('docs render with code and Mermaid, and update when the file changes', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
-  await card(page, 'K-1').locator('button[title="Docs"]').click();
-  // In the spec phase the pane opens on the spec; the overview stays one click away (COCKPIT-7).
-  await expect(page.locator('.pane-spec.active')).toBeVisible();
-  await expect(page.locator('.pane-overview')).toBeVisible();
+  await openSpec(page, 'K-1');
+  // In the spec phase the spec opens first; the overview stays one tab away (COCKPIT-7).
+  await expect(tab(page, 'spec')).toHaveClass(/active/);
+  await expect(tab(page, 'Overview')).toBeVisible();
   const content = page.locator('.pane-content');
   await expect(content.locator('pre.code .hljs-keyword').first()).toHaveText('const');
   await expect(content.locator('pre.mermaid svg')).toHaveCount(1);
@@ -22,11 +23,11 @@ test('docs render with code and Mermaid, and update when the file changes', asyn
   await expect(content).toContainText('Edited paragraph about tabs.');
 });
 
-test('the pane shows the doc size, and no budget or warning for any doc (DROP-1)', async () => {
+test('the editor shows the doc size, and no budget or warning for any doc (DROP-1)', async () => {
   const long = '# Spec\n\n' + Array.from({ length: 300 }, (_, i) => `- REQ-${i} the app does thing number ${i} for the user.`).join('\n') + '\n';
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
-  await card(page, 'K-1').locator('button[title="Docs"]').click();
+  await openSpec(page, 'K-1');
   const size = page.locator('.pane-content .doc-size');
   await expect(size).toContainText('lines');
   await expect(size).not.toContainText('/ 2.5k');
@@ -36,73 +37,76 @@ test('the pane shows the doc size, and no budget or warning for any doc (DROP-1)
   await expect(size).not.toContainText('budget');
 });
 
-test('once the spec is approved the pane switches to the overview, with Overview and Changes as its only tabs', async () => {
+test('once the spec is approved the overview comes up; artifacts open as tabs and close again (IDE-2)', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC, 'testplan.md': '# Test plan\n' } }] });
   const { page } = c;
-  await card(page, 'K-1').locator('button[title="Docs"]').click();
+  await openSpec(page, 'K-1');
   await expect(page.locator('.pane-content')).toContainText('First paragraph about tabs.');
-  await page.click('.pane-spec-done');
-  await expect(page.locator('.pane-overview.active')).toBeVisible();
-  await expect(page.locator('.pane-diff')).toHaveText('Changes');
-  await expect(page.locator('.pane-spec')).toBeHidden();
-  await expect(page.locator('.pane-head button:not(.hidden)')).toHaveCount(2);
-  // Docs open from the overview, and lead back to it.
+  await glanceButton(page, 'approve spec').click();
+  await expect(tab(page, 'Overview')).toHaveClass(/active/);
   await page.click('.ov-strip .doc-link:has-text("testplan")');
+  await expect(tab(page, 'testplan')).toHaveClass(/active/);
   await expect(page.locator('.pane-content .path')).toContainText('testplan.md');
-  await page.click('.pane-content a.back');
-  await expect(page.locator('.pane-overview.active')).toBeVisible();
+  await page.locator('[data-art="#changes"]').click();
+  await expect(tab(page, 'Changes')).toHaveClass(/active/);
+  await expect(page.locator('.doctab')).toHaveText([/Overview/, /spec/, /testplan/, /Changes/]);
+  await tab(page, 'Changes').locator('.doctab-x').click();
+  await expect(tab(page, 'testplan')).toHaveClass(/active/);
+  await expect(page.locator('.doctab')).toHaveCount(3);
 });
 
-test('a session’s work item docs sit next to it; an ad-hoc session has no docs pane', async () => {
+test('a session’s spec sits above it; a session without a spec gets the whole middle', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }], setup: (_d, p) => mkdirSync(path.join(p, 'other')) });
   const { page } = c;
-  await card(page, 'K-1').locator('button:has-text("start")').click();
-  await expect.poll(() => activeView(page)).not.toBe('board');
-  await expect(page.locator('#work-view')).not.toHaveClass(/no-pane/);
+  await openSpec(page, 'K-1');
+  await glanceButton(page, 'start /spec').click();
+  await expect.poll(() => activeView(page)).not.toBeNull();
+  await expect(page.locator('.center')).toHaveClass(/mode-item/);
   await expect(page.locator('.pane-content .path')).toContainText('spec.md');
-  await expect(page.locator('.pane-title')).toContainText('K-1');
+  await expect(page.locator('#crumb .key')).toHaveText('K-1');
 
   await openClaudeTab(page, 'other');
-  await expect(page.locator('#work-view')).toHaveClass(/no-pane/);
+  await expect(page.locator('.center')).toHaveClass(/mode-loose/);
+  await expect(page.locator('.pane-host')).toBeHidden();
 });
 
 test('a doc a step writes opens by itself; comments collect and go to the session as one prompt', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'build', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
-  await card(page, 'K-1').locator('button:has-text("start")').click();
-  const tab = await activeView(page);
-  await waitForText(page, tab, 'stub got:');
-  await expect(page.locator('.pane-overview.active')).toBeVisible();
+  await openSpec(page, 'K-1');
+  await glanceButton(page, 'start session').click();
+  await expect.poll(() => activeView(page)).not.toBeNull();
+  const t = await activeView(page);
+  await waitForText(page, t, 'stub got:');
+  await expect(tab(page, 'Overview')).toHaveClass(/active/);
 
-  // The step writes a new doc: the pane shows it (I haven't touched the pane).
-  await page.locator(`.term[data-tab="${tab}"] .xterm`).click();
+  // The step writes a new doc: the editor shows it (I haven't touched it).
+  await page.locator(`.term[data-tab="${t}"] .xterm`).click();
   await page.keyboard.type('/write K-1 testplan.md # Test plan\\n\\nCheck the export.');
   await page.keyboard.press('Enter');
   await expect(page.locator('.pane-content .path')).toContainText('testplan.md');
   await expect(page.locator('.pane-content')).toContainText('Check the export.');
 
-  // Read the spec once (from the overview), then go back to the test plan.
-  await page.click('.pane-content a.back');
-  await page.click('.ov-strip .doc-link:has-text("spec")');
+  // Read the spec once, then go back to the test plan.
+  await page.locator('[data-art=".work/K-1/spec.md"]').click();
   await expect(page.locator('.pane-content')).toContainText('Second paragraph about closing.');
-  await page.click('.pane-content a.back');
-  await page.click('.ov-strip .doc-link:has-text("testplan")');
+  await tab(page, 'testplan').click();
 
-  // Changed while I read: no jump; the overview marks it.
+  // Changed while I read: no jump; the tab and the explorer mark it.
   await page.locator('.pane-content').click();
   writeFileSync(path.join(c.projects, 'shop', '.work', 'K-1', 'spec.md'), SPEC.replace('Second paragraph', 'Changed paragraph'));
   await page.waitForTimeout(800);
   await expect(page.locator('.pane-content .path')).toContainText('testplan.md');
-  await page.click('.pane-content a.back');
-  await expect(page.locator('.ov-strip .doc-link.changed', { hasText: 'spec' })).toHaveCount(1);
+  await expect(tab(page, 'spec').locator('.chg')).toHaveCount(1);
+  await expect(page.locator('[data-art=".work/K-1/spec.md"] .nmeta.new')).toHaveCount(1);
 
   // Open it: the changed block is highlighted.
-  await page.click('.ov-strip .doc-link:has-text("spec")');
+  await tab(page, 'spec').click();
   await expect(page.locator('.markdown .changed')).toHaveText('Changed paragraph about closing.');
 
   const select = async (text: string) => {
-    await page.evaluate((t) => {
-      const p = [...document.querySelectorAll('.pane-content .markdown p')].find((x) => x.textContent?.includes(t))!;
+    await page.evaluate((x) => {
+      const p = [...document.querySelectorAll('.pane-content .markdown p')].find((e) => e.textContent?.includes(x))!;
       const r = document.createRange();
       r.selectNodeContents(p);
       const sel = window.getSelection()!;

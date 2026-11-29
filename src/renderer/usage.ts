@@ -1,6 +1,6 @@
 import { current, elapsed, FIVE_HOURS, WEEK, type LimitWindow } from '../core/limits';
 import { compact, type UsageRow } from '../core/usage';
-import type { LimitsView } from '../shared/api';
+import type { LimitsView, UsageView } from '../shared/api';
 import { $, api, h } from './dom';
 import { modal } from './ui';
 
@@ -36,41 +36,74 @@ function meter(w: LimitWindow, lengthMs: number, cls = ''): HTMLElement {
   );
 }
 
-// ---------- the pill in the top bar ----------
+// ---------- the panel at the bottom of the explorer (IDE-8) ----------
 
-export function renderUsagePill(): void {
-  const pill = $('usage-pill');
+let open = localStorage.getItem('marrow.usageOpen') === '1';
+let summary: UsageView['summary'] | null = null;
+
+/** Two bars (5 h, week) until I open it; open, the reset times, the pace and where it went. */
+export function renderUsagePanel(): void {
+  const el = $('usage');
   const now = Date.now();
   const five = current(view.limits?.fiveHour ?? null, now);
   const week = current(view.limits?.week ?? null, now);
-  if (!five && !week) {
-    pill.replaceChildren('Usage');
-    pill.title = 'Claude usage';
-    return;
-  }
-  // No labels: the color tells how close it is; the tooltip and a click give the details.
-  const part = (w: LimitWindow | null, len: number) =>
-    w ? h('span.pill-part', {}, meter(w, len, 'mini'), h('span', { class: `pct l-${level(w.pct)}`, text: `${Math.round(w.pct)}%` })) : null;
-  pill.replaceChildren(...[part(five, FIVE_HOURS), part(week, WEEK)].filter((x): x is HTMLSpanElement => !!x));
-  pill.title = [
-    five ? `5-hour limit: ${Math.round(five.pct)}% used${five.resetsAt ? `, resets in ${untilText(five.resetsAt)}` : ''}` : null,
-    week ? `Weekly limit: ${Math.round(week.pct)}% used${week.resetsAt ? `, resets ${resetAt(week.resetsAt)}` : ''}` : null,
-    'Click for details',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const bar = (label: string, w: LimitWindow | null, len: number) =>
+    h(
+      'div.u-row',
+      { title: w ? `${label}: ${Math.round(w.pct)}% used${w.resetsAt ? `, resets ${resetAt(w.resetsAt)} (in ${untilText(w.resetsAt)})` : ''}` : `${label}: not reported` },
+      h('span.u-label', { text: label }),
+      w ? meter(w, len) : h('span.meter.none'),
+      h('span', { class: `u-pct ${w ? `l-${level(w.pct)}` : 'muted'}`, text: w ? `${Math.round(w.pct)}%` : '–' }),
+      open && w?.resetsAt ? h('span.u-reset.muted', { text: resetAt(w.resetsAt) }) : null,
+    );
+  const top = (summary?.byProject ?? []).slice(0, 3);
+  const total = summary?.week.tokens ?? 0;
+  el.className = `usage-panel${open ? ' open' : ''}`;
+  el.replaceChildren(h('div.u-body', {},
+    h('div.u-head', {}, h('span', { text: `${open ? '▾' : '▸'} Usage` }), open ? h('button.link', { text: 'details…', onclick: (e: MouseEvent) => (e.stopPropagation(), void usageDialog()) }) : null),
+    bar('5 h', five, FIVE_HOURS),
+    bar('Week', week, WEEK),
+    open
+      ? h(
+          'div.u-more',
+          {},
+          !five && !week ? h('p.muted.small', { text: sourceNote(view) }) : null,
+          top.length
+            ? h(
+                'div.u-top',
+                {},
+                h('div.muted.small', { text: 'This week, by folder' }),
+                top.map((r) => h('div.u-proj', { title: `${r.tokens.toLocaleString()} tokens` }, h('span.u-name', { text: r.name }), h('span.u-share', { text: total ? `${Math.round((r.tokens / total) * 100)}%` : compact(r.tokens) }))),
+              )
+            : summary
+              ? null
+              : h('p.muted.small', { text: 'Reading transcripts…' }),
+        )
+      : null,
+  ));
 }
 
 export function setLimits(v: LimitsView): void {
   view = v;
-  renderUsagePill();
+  renderUsagePanel();
 }
 
 export async function initUsage(): Promise<void> {
-  $('usage-pill').addEventListener('click', () => void usageDialog());
+  $('usage').addEventListener('click', async () => {
+    open = !open;
+    localStorage.setItem('marrow.usageOpen', open ? '1' : '0');
+    renderUsagePanel();
+    if (open) {
+      const u = await api.usage();
+      summary = u.summary;
+      view = u;
+      renderUsagePanel();
+    }
+  });
   setLimits(await api.limits());
+  if (open) void api.usage().then((u) => ((summary = u.summary), (view = u), renderUsagePanel()));
   // Countdowns and passed resets move on even when Claude reports nothing new.
-  setInterval(renderUsagePill, 60_000);
+  setInterval(renderUsagePanel, 60_000);
 }
 
 // ---------- the dialog ----------
@@ -160,7 +193,8 @@ export async function usageDialog(): Promise<void> {
   const render = async () => {
     const u = await api.usage();
     view = u;
-    renderUsagePill();
+    summary = u.summary;
+    renderUsagePanel();
     const s = u.summary;
     body.replaceChildren(
       h('h3', { text: 'Plan limits' }),

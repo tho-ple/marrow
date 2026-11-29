@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { card, launch, openClaudeTab, ROOT, type Launched } from './app';
+import { glanceButton, launch, openClaudeTab, openSpec, ROOT, type Launched } from './app';
 
 // COCKPIT-5: the Marrow brand kit (assets/brand) applied to the app.
 
@@ -67,19 +67,19 @@ test('surfaces, tabs and buttons follow the kit and nothing is blue (COLOR-1..3,
   expect(await blues(page)).toEqual([]);
   const bar = await style(page, '.bar');
   expect([bar.background, bar.borderBottom]).toEqual([CANVAS, `1px ${BORDER}`]);
-  // CHROME-3: tabs
-  const active = await style(page, '.tab.active');
-  expect([active.color, active.borderBottom]).toEqual([BONE, `2px ${TERRACOTTA}`]);
-  await card(page, 'K-1').locator('button[title="Docs"]').click();
-  await expect(page.locator('.pane-overview.active')).toBeVisible();
-  const paneTab = await style(page, '.pane-overview.active');
+  // CHROME-3: artifact tabs are muted; the active one is bone with a 2px terracotta underline.
+  await openSpec(page, 'K-1');
+  await page.locator('[data-art="#changes"]').click();
+  await page.locator('[data-art="#overview"]').click();
+  await expect(page.locator('.doctab.k-overview.active')).toBeVisible();
+  const paneTab = await style(page, '.doctab.k-overview.active');
   expect([paneTab.color, paneTab.borderBottom]).toEqual([BONE, `2px ${TERRACOTTA}`]);
-  expect((await style(page, '.pane-diff')).color).toBe(MUTED);
+  expect((await style(page, '.doctab.k-changes')).color).toBe(MUTED);
   expect(await blues(page)).toEqual([]);
   await page.screenshot({ path: test.info().outputPath('work.png') });
 
   // CHROME-4/5: primary and secondary buttons in a dialog, modal corners
-  await page.click('#new-item');
+  await page.click('#new-spec');
   await expect(page.locator('.modal')).toBeVisible();
   const primary = await style(page, '.modal button.primary');
   expect([primary.background, primary.color, primary.radius]).toEqual([TERRACOTTA, BONE, '4px']);
@@ -130,9 +130,11 @@ test('terminals use the kit’s xterm theme and JetBrains Mono 13px/1.45 (TERM-1
 test('pane headers and spec body type, and the focus edge moves between panes (TYPE-2, CHROME-2)', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', docs: { 'spec.md': SPEC } }] });
   const { page } = c;
-  await card(page, 'K-1').locator('button:has-text("start")').click();
+  await openSpec(page, 'K-1');
+  await glanceButton(page, 'start /spec').click();
   await expect(page.locator('.pane-content')).toContainText('The app is called Marrow');
-  const head = await style(page, '.pane-head');
+  await expect(page.locator('.stab')).toHaveCount(1);
+  const head = await style(page, '.tool-title');
   expect([head.size, head.weight, head.transform, head.spacing, head.color]).toEqual(['12px', '600', 'uppercase', '0.72px', MUTED]);
   const body = await style(page, '.pane-content');
   expect([body.size, body.lineHeight, body.color]).toEqual(['14px', '22.4px', BONE]);
@@ -149,7 +151,7 @@ test('the top bar is the title bar: it drags the window, its buttons still click
   c = await launch();
   const { page } = c;
   expect((await style(page, '.bar')).region).toBe('drag');
-  expect((await style(page, '#new-item')).region).toBe('no-drag');
+  expect((await style(page, '#search')).region).toBe('no-drag');
   expect(await page.evaluate(() => (navigator as any).windowControlsOverlay?.visible)).toBe(true);
   await page.click('#open-settings');
   await expect(page.locator('.modal')).toBeVisible();

@@ -1,11 +1,20 @@
 import type { TabInfo } from '../shared/api';
+import type { SessionEntry } from './entries';
+import type { Selection } from './state';
 
 /** Cross-module actions, filled in by renderer.ts (keeps the modules free of import cycles). */
 export const actions = {
-  activate: (_view: string) => {},
-  openDetail: (_item: string) => {},
-  openDocsTab: (_item: string) => {},
-  /** A main call opened a tab; it arrives as an event too, this just focuses it. */
+  /** Show a spec or a session without a spec in the center. */
+  select: (_sel: Selection) => {},
+  /** Open one of a spec's artifacts (overview, a doc, changes) as a tab. */
+  openArtifact: (_item: string, _key: string) => {},
+  /** Show a session's terminal (resume it here when it runs outside Marrow). */
+  showSession: (_s: SessionEntry) => {},
+  /** A new Claude session for a spec. */
+  newSession: (_item: string) => {},
+  /** A main call opened a tab; it arrives as an event too, this just shows it. */
   opened: (_info: TabInfo | null) => {},
-  refreshBoard: () => {},
+  /** A session tab was closed. */
+  closed: (_tab: string) => {},
+  refreshBoard: async () => {},
 };

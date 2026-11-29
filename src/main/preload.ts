@@ -11,7 +11,7 @@ const invokeNames = [
   'openClaude', 'openShell', 'isRunning', 'closeTab', 'sendPrompt', 'resume', 'tabs',
   'startStep', 'addTicket', 'phaseDone', 'moveTo', 'moveCard', 'itemIn', 'ownWorktree', 'attach', 'detach', 'rename',
   'archive', 'cancel', 'restore', 'parkedDone', 'archiveView', 'detail', 'continueItem', 'previewIntake',
-  'intake', 'discover', 'logNote', 'clipboardRead', 'clipboardWrite',
+  'intake', 'discover', 'specKitFeatures', 'openSpecKit', 'logNote', 'clipboardRead', 'clipboardWrite',
   'paneDocs', 'readDoc', 'markRead', 'why', 'diff', 'openExternal', 'showFile',
   'overview', 'resolveRefs', 'openInEditor', 'editorName', 'commitDraft', 'commit',
   'runStep', 'addCheck', 'toggleCheck', 'editSteps',
