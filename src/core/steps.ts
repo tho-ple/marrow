@@ -107,10 +107,11 @@ export function toggleCheck(md: string, line: number, done: boolean): string {
 
 // ---------- the strip ----------
 
-export type StripState = 'done' | 'now' | 'todo' | 'wait';
+export type StripState = 'done' | 'now' | 'todo' | 'wait' | 'fail';
 
 export interface StripStep {
-  kind: 'spec' | 'doc' | 'own' | 'checks';
+  /** wf: a node of the workflow the item runs. */
+  kind: 'spec' | 'doc' | 'own' | 'checks' | 'wf';
   id: string;
   label: string;
   state: StripState;

@@ -153,7 +153,8 @@ test('the new work item dialog: clicked fields take the typing and the paste, an
   await expect(page.locator('.intake input[placeholder^="Title"]')).toHaveValue('Typed title');
 
   await expect(page.locator('.intake .track-choice')).toHaveCount(0);
-  await expect(page.locator('.intake select')).toHaveCount(0);
+  // The one select is what Create and start starts (/spec or a workflow), not a track.
+  await expect(page.locator('.intake select:not(.intake-start)')).toHaveCount(0);
 
   await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
   await expect(page.locator('.intake .preview')).toContainText('SHOP-1');

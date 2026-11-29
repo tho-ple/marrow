@@ -5,6 +5,7 @@ import { api, dot, h, relTime } from './dom';
 import { itemInFolder } from './board';
 import { state } from './state';
 import { confirmBox, modal, toast } from './ui';
+import { workflowEditor } from './workflows';
 
 // ---------- folder picker (TERM-1, TERM-2) ----------
 
@@ -90,6 +91,16 @@ export function intakeDialog(): void {
   const repoList = h('ul.pick-list.short');
   const gitignore = h('input', { type: 'checkbox', checked: true });
   const error = h('p.error.hidden');
+  // What "Create and start" starts: /spec, or a workflow that runs to the PR by itself.
+  const startWith = h('select.intake-start', {}, h('option', { value: '', text: '/spec: agree on a spec first' })) as HTMLSelectElement;
+  const loadWorkflows = async () => {
+    const files = (await api.workflows(repo?.path)).filter((f) => f.wf);
+    const keep = startWith.value;
+    startWith.replaceChildren(
+      h('option', { value: '', text: '/spec: agree on a spec first' }),
+      ...files.map((f) => h('option', { value: f.file, text: `workflow: ${f.wf!.name} · ${f.autonomy}`, selected: f.file === keep })),
+    );
+  };
   let repo: ProjectFolder | null = null;
   let repos: ProjectFolder[] = [];
 
@@ -119,6 +130,7 @@ export function intakeDialog(): void {
             repo = r;
             renderRepos();
             preview();
+            void loadWorkflows();
           },
         }),
       ),
@@ -129,6 +141,7 @@ export function intakeDialog(): void {
     if (repos.length === 1) repo = repos[0];
     renderRepos();
     preview();
+    void loadWorkflows();
   };
   repoFilter.addEventListener('input', () => void loadRepos());
   text.addEventListener('input', preview);
@@ -152,15 +165,21 @@ export function intakeDialog(): void {
       toast(`${r.key} created.`);
       return;
     }
-    // A new item starts with /spec, which reads ticket.md.
+    // A new item starts with /spec, which reads ticket.md, or with the workflow I picked.
     await actions.refreshBoard();
-    actions.opened(await api.startStep(r.item));
+    actions.opened(startWith.value ? await api.runWorkflow(r.item, startWith.value) : await api.startStep(r.item));
   };
 
   paneNew.append(
     h('label', {}, 'Repo', repoFilter, repoList),
     h('label', {}, 'Prompt or ticket', text),
     h('label', {}, 'Title', title),
+    h(
+      'label',
+      {},
+      'Start with',
+      h('div.intake-start-row', {}, startWith, h('button.mini', { text: 'edit workflows…', onclick: (e: MouseEvent) => (e.preventDefault(), void workflowEditor({ repo: repo?.path, onClose: () => void loadWorkflows() })) })),
+    ),
     keyLine,
     h('label.check', {}, gitignore, ' keep .work/ out of git (adds it to .gitignore)'),
     error,
@@ -169,7 +188,7 @@ export function intakeDialog(): void {
       {},
       h('span.spacer'),
       h('button', { text: 'Create', title: 'Put it on the board, start nothing', onclick: () => void create(false) }),
-      h('button.primary', { text: 'Create and start', title: 'Start /spec in a Claude tab', onclick: () => void create(true) }),
+      h('button.primary', { text: 'Create and start', title: 'Start /spec, or the workflow you picked, in a Claude tab', onclick: () => void create(true) }),
     ),
   );
 

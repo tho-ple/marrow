@@ -13,6 +13,7 @@ import { phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
 import { toast } from './ui';
+import { workflowReport, workflowStarter } from './workflows';
 
 // COLOR-4: diagrams take the brand palette from the kit's tokens (mermaid needs the values, not var()).
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(`--marrow-${name}`).trim();
@@ -412,7 +413,7 @@ export class Pane {
     );
 
     // ---- 2. the strip: spec, the agent's docs, my checks and my steps ----
-    const mark = { done: '✓', now: '●', todo: '○', wait: '◐' } as const;
+    const mark = { done: '✓', now: '●', todo: '○', wait: '◐', fail: '✗' } as const;
     const strip = h(
       'ol.ov-strip',
       {},
@@ -426,6 +427,7 @@ export class Pane {
         const cls = `chip st-${st.state} k-${st.kind}${st.changed ? ' changed' : ''}`;
         let el: HTMLElement;
         if (st.run && card) el = h('button', { class: cls, title: `Start ${st.run} in a new Claude tab`, onclick: async () => actions.opened(await api.runStep(card.id, st.id)) }, inner);
+        else if (st.kind === 'wf') el = h('button', { class: cls, title: 'Show the verification', onclick: () => this.openSection('workflow') }, inner);
         else if (st.kind === 'checks') el = h('button', { class: cls, title: 'Your checklist (verify.md)', onclick: () => this.openSection('checks') }, inner);
         else if (st.rel) el = h('button.doc-link', { class: cls, 'data-rel': st.rel, title: st.changed ? `${st.rel} · changed since you last read it` : `Open ${st.rel}`, onclick: () => void this.openDoc(st.rel!) }, inner);
         else el = h('span', { class: cls, title: st.kind === 'spec' ? 'No spec.md yet' : st.label }, inner);
@@ -529,6 +531,18 @@ export class Pane {
     );
 
     const nDone = o.checks.filter((c) => c.done).length;
+    // With a workflow, the verification is what I came for: open unless I folded it.
+    if (o.workflow && localStorage.getItem('cockpit.ov.open.workflow') === null) localStorage.setItem('cockpit.ov.open.workflow', '1');
+    const wfSection = o.workflow
+      ? this.section(
+          'workflow',
+          'Verification',
+          o.workflow.total ? `${o.workflow.passed}/${o.workflow.total}` : null,
+          workflowReport({ item: this.item!, repo: o.repo, w: o.workflow, openDoc: (rel) => void this.openDoc(rel), showFile: (rel) => this.item && void api.showFile(this.item, rel) }),
+        )
+      : card && f.phase !== 'done'
+        ? this.section('workflow', 'Workflow', null, workflowStarter({ item: card.id, repo: o.repo, opened: (t) => actions.opened(t as never) }))
+        : null;
     this.content.replaceChildren(
       h(
         'div.ov',
@@ -541,10 +555,12 @@ export class Pane {
         h(
           'div.ov-secs',
           {},
+          o.workflow ? wfSection : null,
           this.section('what', 'What it is', null, what),
           this.section('checks', 'Checks', o.checks.length ? `${nDone}/${o.checks.length}` : null, checks),
           this.section('docs', 'Docs', o.gists.length ? String(o.gists.length) : null, docs),
           handoff ? this.section('handoff', 'Hand-off', null, handoff) : null,
+          o.workflow ? null : wfSection,
           this.section('log', 'Log', o.log.length ? String(o.log.length) : null, timeline),
         ),
       ),

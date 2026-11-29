@@ -9,7 +9,8 @@ export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; 
     opts.onClose?.();
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
+    // A dialog opened from a dialog: Esc closes the top one only.
+    if (e.key === 'Escape' && root.lastElementChild === wrap) {
       e.stopPropagation();
       close();
     }
