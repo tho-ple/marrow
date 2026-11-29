@@ -9,14 +9,18 @@ test.afterEach(async () => c?.close());
 
 const editorCalls = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-test('a new work item starts from a prompt or from nothing, and Create and start runs /spec', async () => {
+test('a new work item starts from a prompt or from nothing; Create starts nothing, start /spec on the card runs it (OPEN-1, START-2)', async () => {
   c = await launch({ setup: (_d, projects) => mkdirSync(path.join(projects, 'shop'), { recursive: true }) });
   const { page } = c;
   await page.click('#new-item');
   await page.fill('.intake input[placeholder="Filter repos…"]', 'shop');
   await page.fill('textarea.intake-text', 'Show how long a card sits in its lane.');
   await expect(page.locator('.intake .preview')).toContainText('SHOP-1');
-  await page.click('.intake button:has-text("Create and start")');
+  await expect(page.locator('.intake .actions button')).toHaveText(['Cancel', 'Create']);
+  await page.click('.intake button:text-is("Create")');
+  await expect(card(page, 'SHOP-1')).toHaveCount(1);
+  expect(await page.evaluate(() => (window as any).__cockpit.state.order.length)).toBe(0);
+  await card(page, 'SHOP-1').locator('button:has-text("start /spec")').click();
   await page.waitForFunction(() => (window as any).__cockpit.state.view !== 'board');
   const tab = await activeView(page);
   await waitForText(page, tab, 'stub got: /spec SHOP-1');

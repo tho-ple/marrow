@@ -69,7 +69,9 @@ test('work items run in parallel; folders made outside Marrow show up by themsel
   await expect(card(page, 'K-3').locator('.title')).toHaveText('Status at a glance');
   await expect(page.locator('.wip-warn, .item.backlog')).toHaveCount(0);
   // Every card the same way: phase, progress, next line; no park, no waiting.
-  for (const k of ['K-1', 'K-2', 'K-3']) await expect(card(page, k).locator('.next-actions button').first()).toHaveText(/^start/);
+  for (const k of ['K-1', 'K-2']) await expect(card(page, k).locator('.next-actions button').first()).toHaveText(/^start/);
+  // K-3 has a spec but no ticket: /spec isn't offered (COCKPITCOCKP-1 TICK-1).
+  await expect(card(page, 'K-3').locator('.next-actions button').first()).toHaveText('add ticket');
   const task2 = readFileSync(path.join(c.projects, 'shop', '.work', 'K-2', 'task.md'), 'utf8');
   expect(task2).toMatch(/phase: work/);
   expect(task2).not.toMatch(/track:/);

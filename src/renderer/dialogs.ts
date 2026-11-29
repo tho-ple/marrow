@@ -134,7 +134,7 @@ export function intakeDialog(): void {
   text.addEventListener('input', preview);
   title.addEventListener('input', preview);
 
-  const create = async (andStart: boolean) => {
+  const create = async () => {
     error.classList.add('hidden');
     if (!repo) {
       error.textContent = 'Choose the repo.';
@@ -148,13 +148,8 @@ export function intakeDialog(): void {
       return;
     }
     close();
-    if (!andStart) {
-      toast(`${r.key} created.`);
-      return;
-    }
-    // A new item starts with /spec, which reads ticket.md.
-    await actions.refreshBoard();
-    actions.opened(await api.startStep(r.item));
+    // OPEN-1: creating puts it on the board; a session starts only from its card.
+    toast(`${r.key} created.`);
   };
 
   paneNew.append(
@@ -168,8 +163,8 @@ export function intakeDialog(): void {
       'div.actions',
       {},
       h('span.spacer'),
-      h('button', { text: 'Create', title: 'Put it on the board, start nothing', onclick: () => void create(false) }),
-      h('button.primary', { text: 'Create and start', title: 'Start /spec in a Claude tab', onclick: () => void create(true) }),
+      h('button', { text: 'Cancel', onclick: () => close() }),
+      h('button.primary', { text: 'Create', title: 'Put it on the board, start nothing', onclick: () => void create() }),
     ),
   );
 

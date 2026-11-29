@@ -307,6 +307,26 @@ describe('store', () => {
     expect((await store.intake({ text: second, repo, branch: 'main', base: 'main' })).ok).toBe(false);
   });
 
+  it('an item without ticket text offers no /spec until ticket.md has text (TICK-1, TICK-2)', async () => {
+    const data = tmp('ticket-data');
+    const repo = tmp('ticket-repo');
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 29, 9, 0));
+    await store.load();
+    await store.intake({ text: '', title: 'Fix login', repo, branch: 'main', base: 'main' });
+    const item = () => store.view(new Set()).items[0];
+    expect(item()).toMatchObject({ hasTicket: false, next: { kind: 'ticket', label: 'No ticket yet' } });
+    const ticket = path.join(repo, '.work', item().key, 'ticket.md');
+    writeFileSync(ticket, '  \n');
+    const again = new Store(nodeFs, data);
+    await again.load();
+    expect(again.view(new Set()).items[0].next).toMatchObject({ kind: 'ticket' });
+    writeFileSync(ticket, 'Login fails after a password reset.\n');
+    const third = new Store(nodeFs, data);
+    await third.load();
+    expect(third.view(new Set()).items[0]).toMatchObject({ hasTicket: true, next: { kind: 'skill' } });
+    store.close();
+  });
+
   it('keeps a log line a skill just wrote to task.md when I ok the spec right after', async () => {
     const data = tmp('skilllog-data');
     const repo = tmp('skilllog-repo');

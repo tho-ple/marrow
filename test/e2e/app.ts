@@ -13,6 +13,8 @@ export interface ItemFixture {
   phase?: string;
   archived?: boolean;
   docs?: Record<string, string>;
+  /** No ticket.md (by default a spec-phase item has one, as after an intake with text). */
+  noTicket?: boolean;
 }
 
 export interface Launched {
@@ -37,6 +39,8 @@ export function writeItem(projects: string, it: ItemFixture): string {
     path.join(dir, 'task.md'),
     `---\nkey: ${it.key}\ntitle: ${it.title ?? `Title of ${it.key}`}\ntrack: ${it.track ?? 'feature'}\nphase: ${it.phase ?? 'spec'}\nrepo: ${repo}\nbranch: main\nbase: main\n---\n\n# Log\n\n- 2026-11-28 · intake\n`,
   );
+  // /spec needs ticket text, so a spec-phase item has a ticket unless the test says it has none.
+  if ((it.phase ?? 'spec') === 'spec' && !it.noTicket && !it.docs?.['ticket.md']) writeFileSync(path.join(dir, 'ticket.md'), `# ${it.key}: ${it.title ?? `Title of ${it.key}`}\n\nWhat it is about.\n`);
   for (const [f, text] of Object.entries(it.docs ?? {})) writeFileSync(path.join(dir, f), text);
   return repo;
 }
