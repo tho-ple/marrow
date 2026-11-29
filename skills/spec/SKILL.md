@@ -22,6 +22,11 @@ hand. Only if it's missing, do that step by hand.
    (log, this chat, doc comments sent as prompts).
 3. Look at the codebase only as far as the spec needs it: what exists already, what a
    requirement would collide with, words the code already uses for the same things. Use those words.
+   **Gap scan** (adapted from spec-kit's `/clarify`): for each point, is it clear, partly covered
+   or missing in the ticket? Scope and out of scope · data and state changes · error, empty and
+   loading states · numbers for speed, limits and privacy · external services and how they fail ·
+   edge cases (concurrent edits, limits, bad input) · words the code already uses. Ask only about gaps
+   that would change what gets built. At most 5 open questions.
 4. **Split check.** If the ticket holds more than one deliverable, or the spec can't fit the
    budget without dropping behaviour, propose a split (which parts become separate work items)
    as open question 1, and spec only the first part.
@@ -50,11 +55,11 @@ Track: **<track>** · Status: **draft** · Written <YYYY-MM-DD> · Ticket: `tick
 
 ## What it does
 
-### <area, in user words>
+### <area, in user words> (P1)
 - **AREA-1** When <trigger>, <the app> <response>. Done when: <one observable check>.
-- **AREA-2** …
+- **AREA-2** When <trigger>, <the app> <response> within [NEEDS CLARIFICATION: Q1 time limit]. Done when: …
 
-### <next area>
+### <next area> (P2)
 - **OTHER-1** …
 
 ## Why each requirement exists
@@ -89,6 +94,11 @@ vision "<point from the ticket's intent>"  ── AREA-4
   creep: drop it or ask.
 - Non-functional needs (speed, privacy, limits) are requirements too, with numbers.
 - No restating the ticket, no rationale, no history. Plain words, short sentences.
+- **Areas in priority order** (P1, P2, … in the heading). P1 must work and be testable on its own,
+  so we can ship it and stop (spec-kit's user-story slices).
+- **Don't guess.** Where the ticket leaves something open, put `[NEEDS CLARIFICATION: Q<n> <what>]`
+  at that spot in the requirement, and add the matching open question `<n>` with your default.
+  When I answer, replace the marker with the answer.
 
 ## Lighter tracks
 - **improvement:** same shape, usually one area; `Why each requirement exists` may be a single line.

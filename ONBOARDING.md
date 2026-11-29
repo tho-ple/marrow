@@ -8,6 +8,11 @@ Cockpit expects one thing from the agent: spec-driven work. The spec comes first
 after it is up to the agent. The rules are in `cockpit.md` (in this repo, and copied into
 Cockpit's data folder every time Cockpit starts).
 
+**Background.** The way of working follows GitHub's
+[spec-kit](https://github.com/github/spec-kit): spec first, then whatever steps the work needs,
+each one an md file you can review. Cockpit takes its ideas but not its tooling. Don't install
+spec-kit for this.
+
 ## Steps
 
 1. **Find the data folder.** It is `%APPDATA%\cockpit` (`$COCKPIT_DATA` if that is set). If

@@ -7,9 +7,11 @@ Cockpit shows me what you write there. It doesn't tell you how to work.
 - I work spec-driven. `ticket.md` is the input and `spec.md` is the agreed target, written with
   `/spec <KEY>`. Build nothing before I ok the spec.
 - After my ok, how you get there is up to you. A habit that helps me: end each step of your work
-  with an md file in `.work/<KEY>/` named for it (`design.md`, `tasks.md`, `eval.md`, …),
-  one topic per file. Cockpit shows them to me, oldest first, as the item's status. Skip,
-  merge or add steps as the work needs.
+  with an md file in `.work/<KEY>/` named for it (`design.md`, `tasks.md` as `- [ ]` lines,
+  `eval.md`, …), one topic per file. Cockpit shows them to me, oldest first, as the item's
+  status. Skip, merge or add steps as the work needs.
+- Prior art: GitHub spec-kit (https://github.com/github/spec-kit). Borrow from its templates
+  when shaping a step file; where it differs, this file wins.
 - `verify.md` is my checklist. Before you call the work done, tick what you verified and say how.
 - `node "{{DATA}}/cockpit-cli.js" log <KEY> "<text>"` adds a line to the item's timeline.
   `… context <KEY>` shows where the item stands.
