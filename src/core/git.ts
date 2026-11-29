@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { readdir, readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseDiff, untrackedFile, type DiffFile } from './diff';
 
@@ -136,4 +137,42 @@ export async function repoFiles(repo: string): Promise<string[]> {
   }
   await walk(repo, '');
   return out;
+}
+
+/** The other worktrees of a repo (not the repo itself). [] when there are none or it isn't git. */
+export async function worktrees(repo: string): Promise<string[]> {
+  const r = await git(repo, ['worktree', 'list', '--porcelain']);
+  if (!r.ok) return [];
+  const all = r.out
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith('worktree '))
+    .map((l) => path.resolve(l.slice(9).trim()));
+  return all.filter((w) => w.toLowerCase() !== path.resolve(repo).toLowerCase());
+}
+
+/**
+ * A worktree for one work item: on `branch` (made from HEAD when it doesn't exist yet), with
+ * `.work` linked to the repo's own so the agent there reads the same spec. The link is excluded
+ * from git (`info/exclude`, shared by all worktrees), so no commit can pick it up.
+ */
+export async function addWorktree(repo: string, folder: string, branch: string): Promise<{ ok: boolean; error?: string }> {
+  const exists = (await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).ok;
+  const add = await git(repo, exists ? ['worktree', 'add', folder, branch] : ['worktree', 'add', '-b', branch, folder, 'HEAD']);
+  if (!add.ok) return { ok: false, error: add.err.trim() || 'git worktree add failed.' };
+  const common = (await git(repo, ['rev-parse', '--git-common-dir'])).out.trim();
+  if (common) {
+    const exclude = path.join(path.resolve(repo, common), 'info', 'exclude');
+    const cur = await readFile(exclude, 'utf8').catch(() => '');
+    if (!/^\/?\.work\/?\s*$/m.test(cur)) {
+      await mkdir(path.dirname(exclude), { recursive: true });
+      await writeFile(exclude, `${cur}${cur && !cur.endsWith('\n') ? '\n' : ''}/.work\n`);
+    }
+  }
+  const link = path.join(folder, '.work');
+  if (!existsSync(link)) {
+    await mkdir(path.join(repo, '.work'), { recursive: true });
+    // A junction needs no admin rights on Windows; elsewhere it is a plain symlink.
+    await symlink(path.join(repo, '.work'), link, 'junction').catch(() => undefined);
+  }
+  return { ok: true };
 }

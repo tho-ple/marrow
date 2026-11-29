@@ -8,7 +8,7 @@ import { installHook, installStatusLine, uninstallHook } from './hookFile';
 import { HOOK_MARK, statusLineCommand } from './hookInstall';
 import { UsageScanner } from './usageScan';
 import { nodeFs } from './nodeFs';
-import { commitAll, pendingChanges, repoDiff } from './git';
+import { addWorktree, commitAll, pendingChanges, repoDiff, worktrees } from './git';
 import { Store, type FsAdapter } from './store';
 import { refId } from './items';
 import { runCli } from '../cli/cli';
@@ -410,31 +410,70 @@ describe('store', () => {
     expect(b, JSON.stringify(b)).toMatchObject({ ok: true, key: 'GYMAPP-2' });
     expect(existsSync(path.join(repo, '.work', 'GYMAPP-2', 'ticket.md'))).toBe(false);
     expect(store.view(new Set()).items.map((c) => c.title).sort()).toEqual(['Add a rest timer between sets.', 'Clean up']);
-    // WIP-1: the second one on the same branch waits in the backlog.
-    expect(b).toMatchObject({ status: 'backlog' });
-    expect(readFileSync(path.join(repo, '.work', 'GYMAPP-2', 'task.md'), 'utf8')).toContain('state: backlog');
+    // Parallel is fine: nothing waits, nothing is parked.
+    expect(readFileSync(path.join(repo, '.work', 'GYMAPP-2', 'task.md'), 'utf8')).not.toContain('state:');
   });
 
-  it('keeps one active work item per repo and branch: starting another parks the first (WIP-1)', async () => {
-    const data = tmp('wip-data');
-    const repo = tmp('wip-repo');
+  it('runs work items in parallel; a new session joins a folder’s item only when it is the only open one', async () => {
+    const data = tmp('par-data');
+    const repo = tmp('par-repo');
     const store = new Store(nodeFs, data, () => new Date(2026, 10, 28, 9, 0));
     await store.load();
-    const a = await store.intake({ text: 'WIP-1 First', repo, branch: 'main', base: 'main' });
-    const b = await store.intake({ text: 'WIP-2 Second', repo, branch: 'main', base: 'main' });
-    const c = await store.intake({ text: 'WIP-3 Elsewhere', repo, branch: 'feature/x', base: 'main' });
-    expect([a, b, c].map((r) => r.ok && r.status)).toEqual(['active', 'backlog', 'active']);
-    if (!a.ok || !b.ok) throw new Error('intake failed');
+    const a = await store.intake({ text: 'PAR-1 First', repo, branch: 'main', base: 'main' });
+    if (!a.ok) throw new Error('intake failed');
+    expect(store.itemIn(repo + path.sep)).toBe(a.item);
+    const b = await store.intake({ text: 'PAR-2 Second', repo, branch: 'main', base: 'main' });
+    if (!b.ok) throw new Error('intake failed');
+    expect(store.itemIn(repo)).toBeNull();
+    const view = () => Object.fromEntries(store.view(new Set()).items.map((i) => [i.key, i.sharesWith]));
+    expect(view()).toEqual({ 'PAR-1': ['PAR-2'], 'PAR-2': ['PAR-1'] });
 
-    expect(await store.activate(b.item)).toEqual({ ok: false, blockers: [a.item] });
-    expect(await store.activate(b.item, true)).toEqual({ ok: true, blockers: [a.item] });
-    const status = () => Object.fromEntries(store.view(new Set()).items.map((i) => [i.key, i.status]));
-    expect(status()).toEqual({ 'WIP-1': 'backlog', 'WIP-2': 'active', 'WIP-3': 'active' });
-    expect(readFileSync(path.join(repo, '.work', 'WIP-1', 'task.md'), 'utf8')).toMatch(/state: backlog[\s\S]*parked for WIP-2/);
-    expect(store.activeItemIn(repo + path.sep)).toBe(b.item);
+    // Its own worktree: no longer sharing, and sessions there belong to it.
+    const wt = `${repo}-par-2`;
+    await store.setWorktree(b.item, wt, 'PAR-2');
+    expect(view()).toEqual({ 'PAR-1': [], 'PAR-2': [] });
+    expect(store.itemIn(path.join(wt, 'src'))).toBe(b.item);
+    expect(store.itemIn(repo)).toBe(a.item);
+    expect(store.itemOfSession({ id: 'x', ticket: null, cwd: wt })).toBe(b.item);
+    expect(store.itemOfSession({ id: 'y', ticket: null, cwd: repo, firstPrompt: '/spec PAR-1' })).toBe(a.item);
+    expect(store.itemOfSession({ id: 'z', ticket: null, cwd: repo, firstPrompt: 'tidy up' })).toBeNull();
+    expect(readFileSync(path.join(repo, '.work', 'PAR-2', 'task.md'), 'utf8')).toMatch(/worktree: .*par-2[\s\S]*own worktree/);
+  });
 
-    await store.park(b.item);
-    expect(store.activeItemIn(repo)).toBe(c.ok ? c.item : null); // only feature/x is left active
+  it('finds .work folders it did not make, harmonizes them, and leaves archived ones archived', async () => {
+    const data = tmp('disc-data');
+    const root = tmp('disc-root');
+    const repo = path.join(root, 'shop');
+    const w = (key: string, file: string, text: string) => {
+      mkdirSync(path.join(repo, '.work', key), { recursive: true });
+      writeFileSync(path.join(repo, '.work', key, file), text);
+    };
+    // Made by an agent in a terminal: no task.md at all.
+    w('SHOP-7', 'spec.md', '# Spec: Status at a glance (SHOP-7)\n');
+    // From another machine, under the old workflow.
+    w('SHOP-1', 'task.md', '---\nkey: SHOP-1\ntitle: i pasted this prompt and it got cut o\ntrack: feature\nphase: debrief\nrepo: D:\\work\\shop\nstate: backlog\n---\n\n# Gate log\n\n- 2026-11-01 · intake\n');
+    w('SHOP-1', 'spec.md', '# Spec: Export orders (SHOP-1)\n');
+    w('SHOP-2', 'task.md', '---\nkey: SHOP-2\ntitle: Old one\nphase: done\n---\n');
+    mkdirSync(path.join(repo, '.work', 'evidence-only'), { recursive: true });
+    writeFileSync(path.join(data, 'items.json'), JSON.stringify({ items: [{ key: 'SHOP-2', repo, title: 'Old one', archivedAt: '2026-11-02T00:00:00Z' }] }));
+
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 29, 8, 0));
+    stores.push(store);
+    await store.load();
+    store.watch();
+    expect((await store.discover([root, repo])).sort()).toEqual(['SHOP-1', 'SHOP-7']);
+    const items = Object.fromEntries(store.view(new Set()).items.map((i) => [i.key, { title: i.title, phase: i.phase }]));
+    expect(items).toEqual({ 'SHOP-1': { title: 'Export orders', phase: 'work' }, 'SHOP-7': { title: 'Status at a glance', phase: 'spec' } });
+    const one = readFileSync(path.join(repo, '.work', 'SHOP-1', 'task.md'), 'utf8');
+    expect(one).toMatch(/^---\nkey: SHOP-1\ntitle: Export orders\nphase: work\nrepo: .*shop\n---\n\n# Log\n\n- 2026-11-01 · intake\n- 2026-11-29 08:00 · harmonized · title from the docs, phase debrief → work, track, state dropped\n$/);
+    expect(existsSync(path.join(repo, '.work', 'SHOP-7', 'task.md'))).toBe(true);
+    // Again: nothing new, nothing rewritten.
+    expect(await store.discover([repo])).toEqual([]);
+    expect(readFileSync(path.join(repo, '.work', 'SHOP-1', 'task.md'), 'utf8')).toBe(one);
+
+    // A folder an agent makes while Marrow runs shows up by itself.
+    w('SHOP-8', 'ticket.md', '# SHOP-8: Fix login\n');
+    await expect.poll(() => store.view(new Set()).items.map((i) => i.key).sort(), { timeout: 5000 }).toEqual(['SHOP-1', 'SHOP-7', 'SHOP-8']);
   });
 
   it('ignores a workflow.yaml left in the data folder and writes none (DROP-1)', async () => {
@@ -548,6 +587,28 @@ describe('live diff', () => {
     writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\nthree\nfour\n');
     d = await repoDiff(repo, 'main');
     expect(d.files.find((f) => f.path === 'a.txt')!.lines.some((l) => l.kind === 'add' && l.text === 'four' && l.newNo === 4)).toBe(true);
+  });
+
+  it('gives a work item its own worktree: same .work, own branch, nothing of .work committable', async () => {
+    const repo = tmp('wt');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    mkdirSync(path.join(repo, '.work', 'K-2'), { recursive: true });
+    writeFileSync(path.join(repo, '.work', 'K-2', 'spec.md'), '# Spec: two\n');
+    const folder = `${repo}-k-2`;
+    expect(await addWorktree(repo, folder, 'K-2')).toEqual({ ok: true });
+    expect(readFileSync(path.join(folder, '.work', 'K-2', 'spec.md'), 'utf8')).toBe('# Spec: two\n');
+    expect((await worktrees(repo)).map((w) => w.toLowerCase())).toEqual([path.resolve(folder).toLowerCase()]);
+    writeFileSync(path.join(folder, 'b.txt'), 'new\n');
+    expect((await pendingChanges(folder)).files).toEqual(['b.txt']);
+    expect((await commitAll(folder, 'b')).ok).toBe(true);
+    // The repo itself is untouched: the change lives on K-2 only.
+    expect(existsSync(path.join(repo, 'b.txt'))).toBe(false);
+    expect((await pendingChanges(repo)).files).toEqual([]);
   });
 
   it('on the base branch itself it is only what is not committed yet', async () => {

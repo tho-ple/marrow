@@ -9,7 +9,7 @@ import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
 import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
-import { ensureActive, phaseDone } from './board';
+import { phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
 import { toast } from './ui';
@@ -367,7 +367,7 @@ export class Pane {
       return d;
     };
     const fromLink = (rel: string, text = rel.split('/').pop()!) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text });
-    const startSession = async () => card && (await ensureActive(card)) && actions.opened(await api.startStep(card.id));
+    const startSession = async () => card && actions.opened(await api.startStep(card.id));
     const goToSession = () => {
       const s = live.find((x) => x.status === 'needs-input' && x.tab) ?? live.find((x) => x.tab);
       if (s?.tab) actions.activate(s.tab);
@@ -386,7 +386,7 @@ export class Pane {
     const buttons: HTMLElement[] = [];
     if (card && hl.action) buttons.push(h('button.mini.primary.ov-act', { text: act[hl.action][0], 'data-action': hl.action, onclick: () => void act[hl.action!][1]() }));
     if (card && f.phase === 'work') buttons.push(h('button.mini', { text: '✓ done', title: 'The work item is finished', onclick: () => void phaseDone(card) }));
-    if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.continueItem(card.id)) }));
+    if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => actions.opened(await api.continueItem(card.id)) }));
     const latest = o.latest;
     const now = h(
       'section.ov-now',
@@ -425,7 +425,7 @@ export class Pane {
         ];
         const cls = `chip st-${st.state} k-${st.kind}${st.changed ? ' changed' : ''}`;
         let el: HTMLElement;
-        if (st.run && card) el = h('button', { class: cls, title: `Start ${st.run} in a new Claude tab`, onclick: async () => (await ensureActive(card)) && actions.opened(await api.runStep(card.id, st.id)) }, inner);
+        if (st.run && card) el = h('button', { class: cls, title: `Start ${st.run} in a new Claude tab`, onclick: async () => actions.opened(await api.runStep(card.id, st.id)) }, inner);
         else if (st.kind === 'checks') el = h('button', { class: cls, title: 'Your checklist (verify.md)', onclick: () => this.openSection('checks') }, inner);
         else if (st.rel) el = h('button.doc-link', { class: cls, 'data-rel': st.rel, title: st.changed ? `${st.rel} · changed since you last read it` : `Open ${st.rel}`, onclick: () => void this.openDoc(st.rel!) }, inner);
         else el = h('span', { class: cls, title: st.kind === 'spec' ? 'No spec.md yet' : st.label }, inner);

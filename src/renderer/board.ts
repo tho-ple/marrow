@@ -2,9 +2,9 @@ import { LANE_TITLE, LANES, type Lane } from '../core/board';
 import { doneLabel } from '../core/flow';
 import type { ItemView, SessionCard, SessionView } from '../core/store';
 import { actions } from './actions';
-import { cancelCard, existingDialog, folderPicker, intakeDialog } from './dialogs';
+import { cancelCard, folderPicker, intakeDialog } from './dialogs';
 import { $, api, dot, h } from './dom';
-import { cardOf, state } from './state';
+import { state } from './state';
 import { confirmBox, promptBox, toast } from './ui';
 
 const DRAG_TYPE = 'application/x-cockpit-card';
@@ -25,7 +25,7 @@ export function renderBoard(): void {
           'div.board-empty',
           {},
           h('p', { text: 'No session running.' }),
-          h('p.muted', { text: 'Every Claude session shows up here by itself, in Marrow or outside it. A new session in a folder joins that folder’s active work item.' }),
+          h('p.muted', { text: 'Every Claude session shows up here by itself, in Marrow or outside it. A new session joins the work item of its folder when there is just one, or the item you start it from.' }),
           h('div.empty-actions', {}, h('button.primary', { text: 'New session', onclick: () => folderPicker('claude') })),
         )
       : null;
@@ -107,30 +107,32 @@ async function openSession(s: SessionView): Promise<void> {
   if (ok) actions.opened(await api.resume(s.id));
 }
 
-// ---------- sidebar: work items, one active per repo and branch (WIP-1) ----------
+// ---------- sidebar: every work item the same way, as many in parallel as I like ----------
+
+const norm = (p: string) => p.toLowerCase().replace(/[\\/]+$/, '');
+
+/** The item a new session in `folder` joins: its own worktree, or the repo's one open item (as main decides). */
+export function itemInFolder(items: ItemView[], folder: string): ItemView | undefined {
+  const open = items.filter((i) => i.phase !== 'done');
+  const own = open.filter((i) => i.worktree && norm(i.worktree) === norm(folder));
+  if (own.length === 1) return own[0];
+  const here = open.filter((i) => !i.worktree && norm(i.repo) === norm(folder));
+  return here.length === 1 ? here[0] : undefined;
+}
 
 function renderSidebar(items: ItemView[]): HTMLElement {
   const groups = new Map<string, ItemView[]>();
-  for (const i of items) {
-    const k = `${i.repo.toLowerCase()}|${i.branch}`;
-    groups.set(k, [...(groups.get(k) ?? []), i]);
-  }
+  for (const i of items) groups.set(norm(i.repo), [...(groups.get(norm(i.repo)) ?? []), i]);
   const body = [...groups.values()].map((list) => {
-    const active = list.filter((i) => i.status === 'active');
-    const backlog = list.filter((i) => i.status === 'backlog');
-    const crowded = active.filter((i) => i.crowdedBy.length > 0);
+    const open = list.filter((i) => i.phase !== 'done');
+    const done = list.filter((i) => i.phase === 'done');
     return h(
       'section.item-group',
       {},
-      h('h4', { title: list[0].repo }, h('span', { text: base(list[0].repo) }), h('span.muted', { text: ` · ${list[0].branch || 'no branch'}` })),
-      crowded.length
-        ? h('div.wip-warn', {
-            text: `${crowded.length} work items active on ${list[0].branch || 'this branch'}. Their specs drift apart: keep one, park the rest.`,
-          })
-        : null,
-      active.length === 0 ? h('div.muted.small.slot-free', { text: 'Nothing active on this branch.' }) : null,
-      active.map(renderItem),
-      backlog.length ? h('details.backlog', { open: active.length === 0 }, h('summary', { text: `Backlog (${backlog.length})` }), backlog.map(renderItem)) : null,
+      h('h4', { title: list[0].repo }, h('span', { text: base(list[0].repo) }), h('span.muted', { text: ` · ${open.length} open` })),
+      open.map((i) => renderItem(i, items)),
+      // Done ones stay in sight, dimmed, until I archive them.
+      done.map((i) => renderItem(i, items)),
     );
   });
   return h(
@@ -142,9 +144,10 @@ function renderSidebar(items: ItemView[]): HTMLElement {
       h('span.lane-title', { text: 'Work items' }),
       h('span.spacer'),
       h('button.mini', { text: '+ new', title: 'New work item (Ctrl+Shift+N)', onclick: () => intakeDialog() }),
-      h('button.mini', { text: 'existing', title: 'Add work items from .work folders', onclick: () => existingDialog() }),
     ),
-    items.length === 0 ? h('p.muted.small', { text: 'No work items. Sessions don’t need one; make one when a task needs a spec and phases.' }) : null,
+    items.length === 0
+      ? h('p.muted.small', { text: 'No work items. Every .work/<KEY>/ folder in your projects shows up here by itself, whoever made it. Sessions don’t need one.' })
+      : null,
     body,
   );
 }
@@ -154,10 +157,10 @@ const stop = (fn: () => unknown) => (e: MouseEvent) => {
   void fn();
 };
 
-function renderItem(item: ItemView): HTMLElement {
+function renderItem(item: ItemView, all: ItemView[]): HTMLElement {
   const el = h(
     'article.item',
-    { class: item.status, 'data-id': item.id, 'data-key': item.key, tabindex: 0 },
+    { class: item.phase === 'done' ? 'done' : '', 'data-id': item.id, 'data-key': item.key, tabindex: 0 },
     h(
       'div.card-head',
       {},
@@ -172,11 +175,11 @@ function renderItem(item: ItemView): HTMLElement {
       {},
       h('span.phase', { text: item.phase }),
       progress(item),
+      item.worktree ? h('span.tag.wt', { text: `⑂ ${base(item.worktree)}`, title: `Own worktree: ${item.worktree}\nBranch: ${item.branch}` }) : null,
       item.sessions.length ? h('span.item-sessions', { title: item.sessions.map((s) => `${s.name} · ${s.status}`).join('\n') }, item.sessions.map((s) => dot(s.status))) : null,
     ),
-    item.status === 'backlog'
-      ? h('div.next', {}, h('span.next-label', { text: 'waiting' }), h('span.next-actions', {}, h('button.mini.primary', { text: 'start', title: 'Make it the active work item on its branch', onclick: stop(() => ensureActive(item)) })))
-      : nextLine(item),
+    sideBySide(item, all),
+    nextLine(item),
   );
   // COCKPIT-7: opening a work item shows where it stands; nothing starts until I press start.
   el.addEventListener('click', () => actions.openDocsTab(item.id));
@@ -198,36 +201,36 @@ function renderItem(item: ItemView): HTMLElement {
 }
 
 /**
- * WIP-1: work on an item only while it is the one active item on its branch. If others hold
- * the branch, one confirm parks them (phase and docs stay) and starts this one.
+ * Items run in parallel freely. Only when two of them have sessions in the same folder at once
+ * does it say so: their uncommitted changes mix there, and one click gives this one its own
+ * worktree and branch.
  */
-export async function ensureActive(item: Pick<ItemView, 'id' | 'key' | 'branch' | 'status' | 'crowdedBy'>): Promise<boolean> {
-  if (item.status === 'active' && item.crowdedBy.length === 0) return true;
-  const r = await api.activate(item.id);
-  if (r.ok) return true;
-  const keys = r.blockers.map((id) => cardOf(id)?.key ?? id);
-  const names = keys.join(', ');
-  const ok = await confirmBox(
-    'One work item per branch',
-    `${names} ${keys.length === 1 ? 'is' : 'are'} active on ${item.branch || 'this branch'}. Specs written side by side on one branch drift apart. Park ${names} (phase, docs and log stay) and start ${item.key}?`,
-    `Park and start ${item.key}`,
+function sideBySide(item: ItemView, all: ItemView[]): HTMLElement | null {
+  if (item.sessions.length === 0 || item.sharesWith.length === 0) return null;
+  const busy = all.filter((o) => item.sharesWith.includes(o.key) && o.sessions.length > 0).map((o) => o.key);
+  if (busy.length === 0) return null;
+  return h(
+    'div.side-by-side',
+    { title: `${item.key} and ${busy.join(', ')} change files in the same folder: their uncommitted changes land in one commit.` },
+    h('span', { text: `same folder as ${busy.join(', ')}` }),
+    h('button.mini', { text: 'own worktree', onclick: stop(() => ownWorktree(item)) }),
   );
-  if (!ok) return false;
-  const done = (await api.activate(item.id, true)).ok;
-  if (done) toast(`${item.key} is active. Parked: ${names}.`);
-  return done;
+}
+
+export async function ownWorktree(item: Pick<ItemView, 'id' | 'key'>): Promise<void> {
+  const r = await api.ownWorktree(item.id);
+  if (r.ok) toast(`${item.key} now works in ${r.folder}. New sessions start there; running ones stay where they are.`);
+  else toast(`No worktree for ${item.key}: ${r.error}`);
 }
 
 function nextLine(item: ItemView): HTMLElement | null {
   const n = item.next;
   if (!n) return null;
-  const guarded = (fn: () => Promise<unknown>) => stop(async () => (await ensureActive(item)) && fn());
   const buttons: HTMLElement[] = [];
-  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: n.kind === 'skill' ? 'start /spec' : 'start session', title: `New Claude tab: ${n.command}`, onclick: guarded(async () => actions.opened(await api.startStep(item.id))) }));
+  if (n.kind !== 'done') buttons.push(h('button.mini.primary', { text: n.kind === 'skill' ? 'start /spec' : 'start session', title: `New Claude tab in ${item.folder}: ${n.command}`, onclick: stop(async () => actions.opened(await api.startStep(item.id))) }));
   if (n.kind !== 'done') buttons.push(h('button.mini', { text: `✓ ${doneLabel(item.phase)}`, title: n.kind === 'skill' ? 'The spec is agreed: the agent may build it. Nothing starts on its own (one click; you can add a note after)' : 'The work is finished (one click; you can add a note after)', onclick: stop(() => phaseDone(item)) }));
   if (n.kind === 'done') buttons.push(h('button.mini.primary', { text: 'archive', onclick: stop(() => archiveCard(item)) }));
-  if (item.hasHandoff && n.kind !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${item.key}`, onclick: guarded(async () => actions.opened(await api.continueItem(item.id))) }));
-  if (n.kind !== 'done') buttons.push(h('button.mini', { text: 'park', title: 'Back to the backlog: frees the branch, phase and docs stay', onclick: stop(() => api.park(item.id)) }));
+  if (item.hasHandoff && n.kind !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${item.key}`, onclick: stop(async () => actions.opened(await api.continueItem(item.id))) }));
   return h('div.next', {}, h('span.next-label', { text: n.label, title: n.kind === 'done' ? n.label : n.command }), h('span.next-actions', {}, buttons));
 }
 

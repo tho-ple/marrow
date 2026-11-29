@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { activeView, card, launch, openClaudeTab, sessionCards, type Launched } from './app';
 
@@ -53,24 +53,40 @@ test('each session is its own card; work items sit beside the board; a session d
   void tab;
 });
 
-test('one active work item per branch: starting a second parks the first (WIP-1)', async () => {
+test('work items run in parallel; folders made outside Marrow show up by themselves, in one shape', async () => {
   c = await launch({
     items: [
       { key: 'K-1', repo: 'shop', title: 'First', phase: 'spec' },
-      { key: 'K-2', repo: 'shop', title: 'Second', phase: 'spec' },
+      { key: 'K-2', repo: 'shop', title: 'Second', phase: 'build' },
     ],
+    // Made by an agent in a terminal, never registered: no task.md, just a spec.
+    setup: (_data, projects) => {
+      mkdirSync(path.join(projects, 'shop', '.work', 'K-3'), { recursive: true });
+      writeFileSync(path.join(projects, 'shop', '.work', 'K-3', 'spec.md'), '# Spec: Status at a glance (K-3)\n');
+    },
   });
   const { page } = c;
-  // Both active on main (made before the rule): the sidebar says so.
-  await expect(page.locator('.wip-warn')).toContainText('2 work items active on main');
+  await expect(card(page, 'K-3').locator('.title')).toHaveText('Status at a glance');
+  await expect(page.locator('.wip-warn, .item.backlog')).toHaveCount(0);
+  // Every card the same way: phase, progress, next line; no park, no waiting.
+  for (const k of ['K-1', 'K-2', 'K-3']) await expect(card(page, k).locator('.next-actions button').first()).toHaveText(/^start/);
+  const task2 = readFileSync(path.join(c.projects, 'shop', '.work', 'K-2', 'task.md'), 'utf8');
+  expect(task2).toMatch(/phase: work/);
+  expect(task2).not.toMatch(/track:/);
+
+  // Both start without asking; side by side in one folder, each offers its own worktree.
+  await card(page, 'K-1').locator('button:has-text("start")').first().click();
+  await page.click('.tab.board-tab');
   await card(page, 'K-2').locator('button:has-text("start")').first().click();
-  await expect(page.locator('.modal .confirm')).toContainText('Park K-1');
-  await page.locator('.modal button.primary').click();
-  await expect(page.locator('.wip-warn')).toHaveCount(0);
-  await expect(card(page, 'K-1')).toHaveClass(/backlog/);
-  const task = readFileSync(path.join(c.projects, 'shop', '.work', 'K-1', 'task.md'), 'utf8');
-  expect(task).toMatch(/state: backlog/);
-  expect(task).toMatch(/parked for K-2/);
+  await page.click('.tab.board-tab');
+  await expect(page.locator('.modal')).toHaveCount(0);
+  await expect(card(page, 'K-1').locator('.side-by-side')).toContainText('same folder as K-2');
+  await expect(card(page, 'K-2').locator('.side-by-side button')).toHaveText('own worktree');
+
+  // A folder that appears while Marrow runs joins the board too.
+  mkdirSync(path.join(c.projects, 'shop', '.work', 'K-4'), { recursive: true });
+  writeFileSync(path.join(c.projects, 'shop', '.work', 'K-4', 'ticket.md'), '# K-4: Fix login\n');
+  await expect(card(page, 'K-4').locator('.title')).toHaveText('Fix login');
 });
 
 test('an archived card leaves the board and comes back when restored', async () => {
@@ -100,7 +116,8 @@ test('a work item in any step can be cancelled from its card in one confirm, and
   await page.locator('.modal button.primary.danger').click();
   await expect(card(page, 'K-3')).toHaveCount(0);
   expect(task()).toMatch(/· work · cancelled\n/);
-  expect(task()).toMatch(/phase: build/);
+  // Harmonized when it loaded: the old step folds into work, and cancelling keeps it.
+  expect(task()).toMatch(/phase: work/);
 
   await page.click('#open-archive');
   await page.locator('.archive li.row', { hasText: 'K-3' }).locator('button:has-text("Restore")').click();

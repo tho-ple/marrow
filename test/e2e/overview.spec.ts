@@ -70,10 +70,13 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect(page.locator('.ov-meta .ov-step')).toHaveText('work');
   // COCKPIT-7: the headline says it's my turn: docs I haven't read.
   await expect(page.locator('.ov-now[data-tone="you"] .ov-headline')).toHaveText('New docs to review');
-  await expect(page.locator('.ov-strip .chip')).toHaveText(['✓specapproved●', '✓debrief●', '✓testplan●', '○▶ validate', '○▶ review', '○▶ open PR']);
+  // debrief and testplan are written in the same instant: either order is oldest first.
+  await expect(page.locator('.ov-strip .chip')).toHaveCount(6);
+  const chips = await page.locator('.ov-strip .chip').allTextContents();
+  expect([chips[0], [...chips.slice(1, 3)].sort(), ...chips.slice(3)]).toEqual(['✓specapproved●', ['✓debrief●', '✓testplan●'], '○▶ validate', '○▶ review', '○▶ open PR']);
   // VIEW-2: one timeline, newest first, no grouping by phase.
   await expect(page.locator('.ov-phase')).toHaveCount(0);
-  await expect(page.locator('.ov-timeline li .ov-text')).toHaveText(['built, waiting for my manual checks', 'passed', 'intake']);
+  await expect(page.locator('.ov-timeline li .ov-text')).toHaveText(['phase build → work, track dropped', 'built, waiting for my manual checks', 'passed', 'intake']);
   await expect(page.locator('.ov-docs .doc-link', { hasText: 'task' })).toHaveCount(0);
   await expect(page.locator('.ov-what[data-source="spec"] .ov-what-head')).toContainText('from spec.md · 1 requirements');
   await expect(page.locator('.ov-doclist .ov-gist-title', { hasText: 'Debrief' })).toHaveCount(1);

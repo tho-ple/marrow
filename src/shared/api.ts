@@ -58,12 +58,6 @@ export interface ProjectFolder {
   path: string;
 }
 
-export interface ExistingItem {
-  repo: string;
-  key: string;
-  title: string;
-}
-
 export interface Settings {
   projectsRoot: string;
   notify: boolean;
@@ -198,10 +192,10 @@ export interface CockpitApi {
   phaseDone(item: string, note?: string): Promise<boolean>;
   moveTo(item: string, phase: string, note?: string): Promise<boolean>;
   moveCard(card: string, lane: Lane): Promise<void>;
-  /** WIP-1: make it the active item on its branch; `parkOthers` sends the ones in the way to the backlog. */
-  activate(item: string, parkOthers?: boolean): Promise<{ ok: boolean; blockers: string[] }>;
-  park(item: string): Promise<boolean>;
-  activeItemIn(folder: string): Promise<string | null>;
+  /** The work item a new session in this folder joins (its worktree, or the repo's one open item). */
+  itemIn(folder: string): Promise<string | null>;
+  /** Parallel work: the item gets its own worktree and branch next to the repo. */
+  ownWorktree(item: string): Promise<{ ok: boolean; folder?: string; error?: string }>;
   attach(session: string, item: string): Promise<void>;
   detach(session: string): Promise<void>;
   rename(session: string, name: string): Promise<void>;
@@ -212,9 +206,9 @@ export interface CockpitApi {
   detail(item: string): Promise<DetailView | null>;
   continueItem(item: string): Promise<TabInfo | null>;
   previewIntake(repo: string, text: string, title: string): Promise<IntakePreview | null>;
-  intake(o: { text: string; title: string; repo: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string; status?: 'active' | 'backlog' }>;
-  scanExisting(): Promise<ExistingItem[]>;
-  addExisting(e: ExistingItem): Promise<void>;
+  intake(o: { text: string; title: string; repo: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
+  /** Looks for .work folders the board doesn't know yet (also runs by itself). */
+  discover(): Promise<void>;
   logNote(item: string, text: string): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;

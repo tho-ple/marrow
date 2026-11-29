@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
 import { changedLines, docSize, isChangedSinceRead, type ReadState } from '../core/docsPane';
-import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingChanges, repoDiff, repoFiles } from '../core/git';
+import { branchAhead, commitAll, currentBranch, defaultBase, isGitRepo, pendingChanges, repoDiff, repoFiles, addWorktree, worktrees } from '../core/git';
 import { cleanDraft, commitPrompt, hashText } from '../core/commit';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
 import { buildOverview, orderDocs, section } from '../core/overview';
@@ -26,7 +26,7 @@ import { addCheck, buildStrip, CHECKS_FILE, DEFAULT_STEPS_YAML, headline, parseC
 import { parseTask } from '../core/task';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
-import type { CommitDraft, DiffScope, DiffView, ExistingItem, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
@@ -189,6 +189,8 @@ function pushBoard(): void {
   if (boardTimer) return;
   boardTimer = setTimeout(() => {
     boardTimer = undefined;
+    // A session started anywhere may run next to work items the board doesn't know yet.
+    for (const x of store.liveSessions()) discoverAround(x.cwd);
     const board = store.view(ownTabs());
     send({ kind: 'board', board });
     tray?.setToolTip(board.needsMe > 0 ? `${APP_NAME} · ${board.needsMe} need${board.needsMe === 1 ? 's' : ''} me` : APP_NAME);
@@ -336,8 +338,10 @@ const readStateKey = (abs: string) => abs.toLowerCase();
 function itemRepoPath(item: string, rel: unknown): string | null {
   const st = store.item(item);
   if (!st || typeof rel !== 'string') return null;
-  const abs = path.resolve(st.ref.repo, rel);
-  const back = path.relative(st.ref.repo, abs);
+  // The item's docs live in the repo; code is where the item works (its worktree, if it has one).
+  const root = /^\.work[\\/]/.test(rel) ? st.ref.repo : store.folderOf(st);
+  const abs = path.resolve(root, rel);
+  const back = path.relative(root, abs);
   if (!back || back.startsWith('..') || path.isAbsolute(back)) return null;
   return abs;
 }
@@ -545,12 +549,11 @@ function registerIpc(): void {
 
   handle('openClaude', (o: OpenClaude) => {
     // A new session in a folder with an active work item joins it, unless I said none (item: null).
-    const item = o.item === undefined ? store.activeItemIn(o.cwd) : o.item;
+    const item = o.item === undefined ? store.itemIn(o.cwd) : o.item;
     return openClaude({ ...o, item });
   });
-  handle('activeItemIn', (folder: string) => store.activeItemIn(folder));
-  handle('activate', (item: string, parkOthers?: boolean) => store.activate(item, parkOthers));
-  handle('park', (item: string) => store.park(item));
+  handle('itemIn', (folder: string) => store.itemIn(folder));
+  handle('ownWorktree', (item: string) => ownWorktree(item));
   handle('openShell', (cwd: string) => openShell(cwd));
   ipcMain.on('write', (_e, tab: string, data: string) => {
     const p = ptys.get(tab);
@@ -585,7 +588,7 @@ function registerIpc(): void {
     const v = store.view(ownTabs()).items.find((c) => c.id === item);
     // FLOW-1: /spec <KEY>; FLOW-2: a plain prompt, no skill.
     const cmd = prompt ?? (v?.next && v.next.kind !== 'done' ? v.next.command : undefined);
-    return openClaude({ cwd: st.ref.repo, prompt: cmd, item, phase: st.front.phase });
+    return openClaude({ cwd: store.folderOf(st), prompt: cmd, item, phase: st.front.phase });
   });
   handle('phaseDone', (item: string, note?: string) => store.phaseDone(item, note));
   // COCKPIT-7: my own steps run only when I press them.
@@ -595,7 +598,7 @@ function registerIpc(): void {
     const step = (await ownSteps(st.ref.repo)).steps.find((s) => s.id === id);
     if (!step) return null;
     await store.log(item, `${step.id} · started`);
-    return openClaude({ cwd: st.ref.repo, prompt: step.run.replace(/\{KEY\}/g, st.ref.key), item, phase: st.front.phase });
+    return openClaude({ cwd: store.folderOf(st), prompt: step.run.replace(/\{KEY\}/g, st.ref.key), item, phase: st.front.phase });
   });
   handle('addCheck', async (item: string, text: string) => {
     const abs = itemRepoPath(item, `.work/${store.item(item)?.ref.key}/${CHECKS_FILE}`);
@@ -626,7 +629,7 @@ function registerIpc(): void {
   handle('continueItem', (item: string) => {
     const st = store.item(item);
     if (!st) return null;
-    return openClaude({ cwd: st.ref.repo, prompt: `/continue ${st.ref.key}`, item, phase: st.front.phase });
+    return openClaude({ cwd: store.folderOf(st), prompt: `/continue ${st.ref.key}`, item, phase: st.front.phase });
   });
   handle('previewIntake', async (repo: string, text: string, title: string) => {
     if (!repo) return null;
@@ -644,21 +647,7 @@ function registerIpc(): void {
     }
     return r;
   });
-  handle('scanExisting', async () => {
-    const found: ExistingItem[] = [];
-    const root = settings.projectsRoot;
-    const dirs = [root, ...(await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(root, e.name))];
-    for (const repo of dirs) {
-      for (const key of await readdir(path.join(repo, '.work')).catch(() => [] as string[])) {
-        const md = await nodeFs.readFile(path.join(repo, '.work', key, 'task.md'));
-        if (md === null || store.isRegistered(repo, key)) continue;
-        const f = parseTask(md).front;
-        found.push({ repo, key, title: f.title || key });
-      }
-    }
-    return found;
-  });
-  handle('addExisting', (e: ExistingItem) => store.addExisting(e.repo, e.key, e.title));
+  handle('discover', () => discoverItems());
   handle('logNote', async (item: string, text: string) => {
     const st = store.item(item);
     if (st && text.trim()) await store.log(item, `${st.front.phase} · note`, text);
@@ -697,7 +686,7 @@ function registerIpc(): void {
   handle('commit', async (item: string, message: string) => {
     const st = store.item(item);
     if (!st) return { ok: false, error: 'Unknown work item.' };
-    const r = await commitAll(st.ref.repo, String(message ?? ''));
+    const r = await commitAll(store.folderOf(st), String(message ?? ''));
     if (r.ok) {
       drafts.delete(item);
       await store.log(item, `${st.front.phase} · commit`, `${r.hash} ${String(message).split('\n')[0]}`);
@@ -710,31 +699,31 @@ function registerIpc(): void {
     const st = store.item(item);
     if (!st) return { files: [], note: 'Unknown work item.', base: '', ahead: 0, mentions: {}, scope: 'branch', pending: 0 };
     const base = st.front.base || 'main';
-    const pending = (await pendingChanges(st.ref.repo)).files.length;
+    const pending = (await pendingChanges(store.folderOf(st))).files.length;
     // Something to commit: show what the commit would take, unless I asked for the whole branch.
     const scope: DiffScope = want ?? (pending > 0 ? 'next' : 'branch');
-    const d = await repoDiff(st.ref.repo, scope === 'next' ? 'HEAD' : base);
+    const d = await repoDiff(store.folderOf(st), scope === 'next' ? 'HEAD' : base);
     // The work item's own docs are what the diff is read against, not part of it.
     const files = d.files.filter((f) => !/^\.work\//.test(f.path));
-    const [docs, all] = await Promise.all([itemDocs(item), filesOf(st.ref.repo)]);
+    const [docs, all] = await Promise.all([itemDocs(item), filesOf(store.folderOf(st))]);
     const every = [...new Set([...all, ...files.map((f) => f.path)])];
     const changed = files.map((f) => f.path);
     const found = diffMentions(docs, every, changed);
     // Files no doc names, but a test that the docs name covers them.
     const testText = new Map<string, string | null>();
-    await Promise.all([...found.keys()].map(async (t) => testText.set(t, await nodeFs.readFile(path.join(st.ref.repo, t)))));
+    await Promise.all([...found.keys()].map(async (t) => testText.set(t, await nodeFs.readFile(path.join(store.folderOf(st), t)))));
     mentionsViaTests(found, changed, every, (t) => testText.get(t) ?? null);
     const doc = (name: string) => docs.find((x) => x.rel.toLowerCase().endsWith(`/${name}`))?.md ?? '';
     addRequirements(found, parseTrace(doc('spec.md'), doc('testplan.md'), doc('ticket.md')));
     const mentions = Object.fromEntries(found);
-    const ahead = scope === 'next' ? await branchAhead(st.ref.repo, base) : d.ahead;
+    const ahead = scope === 'next' ? await branchAhead(store.folderOf(st), base) : d.ahead;
     return { files, note: d.note, base, ahead, mentions, scope, pending };
   });
   handle('overview', (item: string) => overview(item));
   handle('resolveRefs', async (item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>> => {
     const st = store.item(item);
     if (!st || !Array.isArray(refs)) return [];
-    const files = await filesOf(st.ref.repo);
+    const files = await filesOf(store.folderOf(st));
     const contents = new Map<string, Promise<string | null>>();
     return Promise.all(
       refs.slice(0, 2000).map(async (r) => {
@@ -742,7 +731,7 @@ function registerIpc(): void {
         if (!rel) return null;
         let line = typeof r.line === 'number' ? r.line : null;
         if (line === null && r.symbol) {
-          if (!contents.has(rel)) contents.set(rel, nodeFs.readFile(path.join(st.ref.repo, rel)));
+          if (!contents.has(rel)) contents.set(rel, nodeFs.readFile(path.join(store.folderOf(st), rel)));
           const text = await contents.get(rel)!;
           line = text ? findSymbolLine(text, String(r.symbol)) : null;
         }
@@ -765,7 +754,7 @@ function registerIpc(): void {
     const st = item ? store.item(item) : undefined;
     if (!st || !item) return;
     // Watched only while the diff is open (cost grows with what's active).
-    diffStop = watchTree(st.ref.repo, () => send({ kind: 'diff-changed', item }), 400);
+    diffStop = watchTree(store.folderOf(st), () => send({ kind: 'diff-changed', item }), 400);
   });
   handle('openExternal', async (url: string) => {
     if (typeof url === 'string' && /^(https?:|mailto:)/i.test(url)) await shell.openExternal(url);
@@ -799,7 +788,7 @@ function draftCommit(item: string, redraft: boolean): Promise<CommitDraft> {
   const p = (async (): Promise<CommitDraft> => {
     const st = store.item(item);
     if (!st) return { message: null, stale: false, error: 'Unknown work item.' };
-    const ch = await pendingChanges(st.ref.repo);
+    const ch = await pendingChanges(store.folderOf(st));
     if (ch.files.length === 0) return { message: null, stale: false, error: 'Nothing to commit.' };
     const hash = hashText(`${ch.files.join('\n')}\n${ch.diff}`);
     const have = drafts.get(item);
@@ -817,11 +806,62 @@ function draftCommit(item: string, redraft: boolean): Promise<CommitDraft> {
 /** A step ended: if it left code not committed, draft the commit and offer it for review. */
 async function proposeCommit(item: string): Promise<void> {
   const st = store.item(item);
-  if (!st || !(await isGitRepo(st.ref.repo))) return;
-  const files = (await pendingChanges(st.ref.repo)).files.length;
+  if (!st || !(await isGitRepo(store.folderOf(st)))) return;
+  const files = (await pendingChanges(store.folderOf(st))).files.length;
   if (files === 0) return;
   send({ kind: 'commit-proposed', item, files });
   void draftCommit(item, false);
+}
+
+// ---------- work items wherever they are (discovery) ----------
+
+/**
+ * Where work items can be: the projects root and its folders, every repo the board knows, the
+ * worktrees of those repos, and the folders live sessions run in (and their parents).
+ */
+async function discoverItems(): Promise<void> {
+  const root = settings.projectsRoot;
+  const folders = new Set<string>([root]);
+  for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !e.name.startsWith('.')) folders.add(path.join(root, e.name));
+  const repos = new Set(store.registry.items.map((i) => i.repo));
+  for (const r of repos) folders.add(r);
+  for (const s of store.liveSessions()) {
+    let d = s.cwd;
+    for (let i = 0; i < 4 && d && path.dirname(d) !== d; i++, d = path.dirname(d)) folders.add(d);
+  }
+  for (const r of repos) for (const w of await worktrees(r)) folders.add(w);
+  await store.discover([...folders]);
+}
+
+/** A session in a folder the board hasn't looked at yet: look there once. */
+const lookedAt = new Set<string>();
+function discoverAround(cwd: string): void {
+  const k = cwd.toLowerCase();
+  if (!cwd || lookedAt.has(k)) return;
+  lookedAt.add(k);
+  const folders: string[] = [];
+  for (let d = cwd, i = 0; i < 4 && path.dirname(d) !== d; i++, d = path.dirname(d)) folders.push(d);
+  void store.discover(folders);
+}
+
+/**
+ * Parallel work without stepping on each other: the item gets its own worktree next to the repo,
+ * on its own branch. `.work` there links to the repo's, so the agent finds its spec, and git in
+ * that worktree never sees it.
+ */
+async function ownWorktree(item: string): Promise<{ ok: boolean; folder?: string; error?: string }> {
+  const st = store.item(item);
+  if (!st) return { ok: false, error: 'Unknown work item.' };
+  if (st.front.worktree) return { ok: true, folder: st.front.worktree };
+  const repo = st.ref.repo;
+  if (!(await isGitRepo(repo))) return { ok: false, error: 'Not a git repository.' };
+  const folder = path.join(path.dirname(repo), `${path.basename(repo)}-${st.ref.key.toLowerCase()}`);
+  const branch = st.front.branch && st.front.branch !== st.front.base && st.front.branch !== (await currentBranch(repo)) ? st.front.branch : st.ref.key;
+  const r = await addWorktree(repo, folder, branch);
+  if (!r.ok) return { ok: false, error: r.error };
+  await store.setWorktree(item, folder, branch);
+  pushBoard();
+  return { ok: true, folder };
 }
 
 // ---------- start ----------
@@ -838,6 +878,7 @@ const ready = app.whenReady().then(async () => {
   }
   await store.load();
   store.watch();
+  await discoverItems();
   await refreshAllUnread();
   store.on((e) => {
     if (e.kind === 'changed') pushBoard();

@@ -12,7 +12,7 @@ test('a new item offers /spec and nothing else; start runs it in the repo with t
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'spec' }] });
   const { page } = c;
   await expect(card(page, 'K-1').locator('.next-label')).toHaveText('next: /spec');
-  await expect(card(page, 'K-1').locator('.next-actions button')).toHaveText(['start /spec', '✓ approve spec', 'park']);
+  await expect(card(page, 'K-1').locator('.next-actions button')).toHaveText(['start /spec', '✓ approve spec']);
   await card(page, 'K-1').locator('button:has-text("start")').click();
   const tab = await activeView(page);
   await waitForText(page, tab, 'stub got: /spec K-1');

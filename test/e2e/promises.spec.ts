@@ -35,8 +35,10 @@ test('a big archive does not slow the board: ready in under a second, watching o
   console.log(`board ready ${boardMs} ms after the window opened; app start to board: ${Date.now() - t0} ms`);
   expect(boardMs).toBeLessThan(1000);
   expect(Date.now() - t0).toBeLessThan(3000);
-  const watchedItems = await app.evaluate(() => (globalThis as any).__cockpitStore.watched.filter((w: string) => w.includes('.work')).length);
-  expect(watchedItems).toBe(20);
+  const watched: string[] = await app.evaluate(() => (globalThis as any).__cockpitStore.watched.filter((w: string) => w.includes('.work')));
+  // One watch per active item, plus one per repo's .work/ so new folders show up (7 repos).
+  expect(watched.filter((w) => /\.work[\\/]K-/.test(w))).toHaveLength(20);
+  expect(watched.filter((w) => /\.work$/.test(w))).toHaveLength(7);
 });
 
 test('no request leaves the PC: every screen with a recording proxy sees nothing', async () => {

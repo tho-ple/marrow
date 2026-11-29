@@ -22,12 +22,13 @@ import {
   buildDetail,
   canArchive,
   emptyRegistry,
-  holdsSlot,
-  itemStatus,
+  guessItem,
+  harmonize,
+  looksRaw,
   refId,
-  slotHolders,
-  slotOf,
-  type ItemStatus,
+  sharing,
+  within,
+  type OpenItem,
   restore as restoreRef,
   type Detail,
   type ItemRef,
@@ -36,7 +37,7 @@ import {
 import { stepName } from './sessions';
 import type { StatusFile } from './status';
 import { appendLog, logLine, parseTask, setFront, type TaskFront } from './task';
-import { moveTo as moveToPhase, nextStep, normalizePhase, PHASES, phaseDone as phaseDoneMove, SPEC, type Move, type NextStep } from './flow';
+import { DONE, moveTo as moveToPhase, nextStep, normalizePhase, PHASES, phaseDone as phaseDoneMove, SPEC, type Move, type NextStep } from './flow';
 
 /** Everything the store touches on disk goes through this, so tests can count and fake it. */
 export interface FsAdapter {
@@ -72,10 +73,11 @@ export interface ItemView {
   phases: string[];
   repo: string;
   branch: string;
-  /** WIP-1: one active item per repo and branch; the rest wait in the backlog. */
-  status: ItemStatus;
-  /** The other items active on the same repo and branch (should be none). */
-  crowdedBy: string[];
+  /** Where its code changes happen: its own worktree, or the repo itself. */
+  folder: string;
+  worktree: string | null;
+  /** Keys of the other open items in the same folder: they share uncommitted changes. */
+  sharesWith: string[];
   next: NextStep | null;
   sessions: SessionView[];
   hasHandoff: boolean;
@@ -186,7 +188,7 @@ export class Store {
 
   private async loadItem(ref: ItemRef): Promise<void> {
     const dir = workDir(ref);
-    const md = (await this.fs.readFile(path.join(dir, 'task.md'))) ?? '';
+    const md = await this.harmonized(ref, (await this.fs.readFile(path.join(dir, 'task.md'))) ?? '');
     const files = await this.fs.readdir(dir);
     const front = parseTask(md).front;
     this.items.set(refId(ref), {
@@ -196,6 +198,21 @@ export class Store {
       hasHandoff: files.includes('handoff.md'),
     });
     if (this.stops.length > 0) this.watchItem(ref);
+  }
+
+  /**
+   * Every item in one shape (see `harmonize`): written back only when something changed, and
+   * logged when it was more than tidying.
+   */
+  private async harmonized(ref: ItemRef, md: string): Promise<string> {
+    const dir = workDir(ref);
+    const needDocs = !md || looksRaw(parseTask(md).front.title, ref.key);
+    const [spec, ticket] = needDocs ? await Promise.all([this.fs.readFile(path.join(dir, 'spec.md')), this.fs.readFile(path.join(dir, 'ticket.md'))]) : [null, null];
+    const h = harmonize({ key: ref.key, repo: ref.repo, md, spec, ticket });
+    if (h.md === md) return md;
+    const out = h.changes.length ? appendLog(h.md, logLine(this.now(), 'harmonized', h.changes.join(', '))) : h.md;
+    await this.fs.writeFile(path.join(dir, 'task.md'), out);
+    return out;
   }
 
   private async readSession(name: string, notify: boolean): Promise<void> {
@@ -325,6 +342,8 @@ export class Store {
   close(): void {
     for (const s of this.stops) s();
     for (const s of this.itemWatch.values()) s();
+    for (const s of this.workRoots.values()) s();
+    this.workRoots.clear();
     this.stops = [];
     this.itemWatch.clear();
     this.watched = [];
@@ -332,14 +351,15 @@ export class Store {
 
   // ---------- sessions ----------
 
-  itemOfSession(s: Pick<StatusFile, 'id' | 'ticket' | 'cwd'>): string | null {
+  itemOfSession(s: Pick<StatusFile, 'id' | 'ticket' | 'cwd'> & { firstPrompt?: string | null }): string | null {
     const key = workItemOf(s, this.links);
-    if (!key) return null;
+    // Detached by me: none. Not linked at all: its folder or first prompt may say which.
+    if (!key && Object.prototype.hasOwnProperty.call(this.links.attach, s.id)) return null;
+    if (!key) return guessItem(s, this.openItems().filter((i) => this.items.get(i.id)!.front.phase !== DONE));
     // A key is unique enough within one repo; prefer the item whose repo holds the session.
     const matches = [...this.items.values()].filter((i) => i.ref.key === key);
     if (matches.length === 0) return null;
-    const cwd = s.cwd.toLowerCase();
-    const inRepo = matches.find((i) => cwd.startsWith(i.ref.repo.toLowerCase()));
+    const inRepo = matches.find((i) => within(s.cwd, this.folderOf(i)) || within(s.cwd, i.ref.repo));
     return refId((inRepo ?? matches[0]).ref);
   }
 
@@ -402,11 +422,10 @@ export class Store {
       message: s.message,
     });
 
-    const slots = this.slotItems();
+    const open = this.openItems().map((i) => ({ ...i, open: this.items.get(i.id)!.front.phase !== DONE }));
     const items: ItemView[] = [];
     for (const [id, st] of this.items) {
       const sessions = byItem.get(id) ?? [];
-      const mine = slots.find((x) => x.id === id)!;
       items.push({
         id,
         key: st.front.key,
@@ -415,8 +434,9 @@ export class Store {
         phases: PHASES,
         repo: st.ref.repo,
         branch: st.front.branch,
-        status: mine.status,
-        crowdedBy: holdsSlot(mine) ? slotHolders(slots, id, mine.slot) : [],
+        folder: this.folderOf(st),
+        worktree: st.front.worktree || null,
+        sharesWith: sharing(open, id),
         next: nextStep(st.front.phase, st.front.key),
         sessions: sessions.map(sv),
         hasHandoff: st.hasHandoff,
@@ -442,28 +462,30 @@ export class Store {
     if (JSON.stringify(this.placements) !== placementsBefore) void this.writeJson(this.p('board.json'), this.placements);
 
     cards.sort((a, b) => LANES.indexOf(a.lane) - LANES.indexOf(b.lane) || b.updatedAt.localeCompare(a.updatedAt) || a.session.name.localeCompare(b.session.name));
-    // Active first, then the backlog; within each the one touched last on top.
-    items.sort((a, b) => Number(a.status === 'backlog') - Number(b.status === 'backlog') || b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
+    // Open first, done last; within each the one touched last on top.
+    items.sort((a, b) => Number(a.phase === DONE) - Number(b.phase === DONE) || b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
     return { cards, items, needsMe: cards.filter((c) => c.lane === 'needs-me').length };
   }
 
-  private slotItems() {
-    return [...this.items].map(([id, st]) => ({ id, slot: slotOf(st.ref.repo, st.front.branch), status: itemStatus(st.front), phase: st.front.phase }));
+  /** Where an item's code changes happen: its own worktree, or its repo. */
+  folderOf(st: Pick<ItemState, 'ref' | 'front'>): string {
+    return st.front.worktree || st.ref.repo;
   }
 
-  /** WIP-1: the items in the way of `item` becoming (or staying) the only active one on its branch. */
-  blockers(item: string): string[] {
-    const st = this.items.get(item);
-    if (!st) return [];
-    return slotHolders(this.slotItems(), item, slotOf(st.ref.repo, st.front.branch));
+  private openItems(): OpenItem[] {
+    return [...this.items].map(([id, st]) => ({ id, key: st.ref.key, repo: st.ref.repo, folder: this.folderOf(st) }));
   }
 
-  /** The active work item of a folder (a repo or a worktree), for attaching new sessions. */
-  activeItemIn(folder: string): string | null {
-    const norm = (x: string) => x.toLowerCase().replace(/[\\/]+$/, '');
-    const f = norm(folder);
-    const hit = this.slotItems().find((x) => holdsSlot(x) && norm(this.items.get(x.id)!.ref.repo) === f);
-    return hit?.id ?? null;
+  /**
+   * The work item a new session in `folder` joins: the item whose own worktree it is, or the one
+   * open item of that repo. With several open there, none: I pick by starting it from the item.
+   */
+  itemIn(folder: string): string | null {
+    const open = this.openItems().filter((i) => this.items.get(i.id)!.front.phase !== DONE);
+    const own = open.filter((i) => i.folder !== i.repo && within(folder, i.folder));
+    if (own.length === 1) return own[0].id;
+    const here = open.filter((i) => i.folder === i.repo && within(folder, i.repo));
+    return here.length === 1 ? here[0].id : null;
   }
 
   /**
@@ -474,37 +496,72 @@ export class Store {
     return (await this.fs.readFile(path.join(workDir(st.ref), 'task.md'))) ?? st.md;
   }
 
-  private async setStatus(item: string, status: ItemStatus, what: string): Promise<void> {
+  /** The item works in its own worktree from now on (or back in the repo with null). */
+  async setWorktree(item: string, folder: string | null, branch?: string): Promise<boolean> {
     const st = this.items.get(item);
-    if (!st || itemStatus(st.front) === status) return;
-    let md = setFront(await this.freshTask(st), { state: status });
-    md = appendLog(md, logLine(this.now(), what));
+    if (!st) return false;
+    const values = { worktree: folder ?? '', ...(branch ? { branch } : {}) };
+    let md = setFront(await this.freshTask(st), values);
+    md = appendLog(md, logLine(this.now(), folder ? `own worktree · ${folder}` : 'back in the repo'));
     await this.fs.writeFile(path.join(workDir(st.ref), 'task.md'), md);
     st.md = md;
-    st.front = { ...st.front, state: status };
-  }
-
-  /** Back to the backlog: phase, docs and log stay; it just stops holding the branch. */
-  async park(item: string): Promise<boolean> {
-    if (!this.items.has(item)) return false;
-    await this.setStatus(item, 'backlog', 'parked');
+    st.front = { ...st.front, ...values };
     this.emit({ kind: 'changed' });
     return true;
   }
 
+  // ---------- discovery: every .work folder is a work item, however it was made ----------
+
+  private workRoots = new Map<string, () => void>();
+
   /**
-   * Makes `item` the active one on its branch. With others in the way it does nothing and
-   * names them, unless `parkOthers`: then they go to the backlog first.
+   * Finds the work items in these folders' `.work/` that the board doesn't know yet (made by an
+   * agent, on another machine, by hand) and puts them on it. Archived ones stay archived. Reads
+   * folder listings, plus each new item once.
    */
-  async activate(item: string, parkOthers = false): Promise<{ ok: boolean; blockers: string[] }> {
-    if (!this.items.has(item)) return { ok: false, blockers: [] };
-    const blockers = this.blockers(item);
-    if (blockers.length && !parkOthers) return { ok: false, blockers };
-    const key = this.items.get(item)!.front.key;
-    for (const b of blockers) await this.setStatus(b, 'backlog', `parked for ${key}`);
-    await this.setStatus(item, 'active', 'started');
-    this.emit({ kind: 'changed' });
-    return { ok: true, blockers };
+  async discover(folders: string[]): Promise<string[]> {
+    const found: string[] = [];
+    const seen = new Set<string>();
+    for (const folder of folders) {
+      const repo = path.resolve(folder);
+      if (seen.has(repo.toLowerCase())) continue;
+      seen.add(repo.toLowerCase());
+      const keys = await this.fs.readdir(path.join(repo, '.work'));
+      if (keys.length === 0) continue;
+      this.watchRoot(repo);
+      for (const key of keys) {
+        if (key.startsWith('.') || this.isRegistered(repo, key)) continue;
+        const files = await this.fs.readdir(path.join(repo, '.work', key));
+        if (!files.some((f) => /\.md$/i.test(f))) continue;
+        this.registry = addItem(this.registry, { key, repo, title: key });
+        await this.loadItem({ key, repo, title: key, archivedAt: null });
+        const st = this.items.get(refId({ key, repo }));
+        if (st) this.registry = addItem(this.registry, { key, repo, title: st.front.title });
+        found.push(key);
+      }
+    }
+    if (found.length) {
+      await this.writeJson(this.p('items.json'), this.registry);
+      this.emit({ kind: 'changed' });
+    }
+    return found;
+  }
+
+  /** A new folder in a known `.work/` shows up on the board by itself. */
+  private watchRoot(repo: string): void {
+    if (this.stops.length === 0 || this.workRoots.has(repo.toLowerCase())) return;
+    const dir = path.join(repo, '.work');
+    this.watched.push(dir);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const stop = this.fs.watch(dir, () => {
+      clearTimeout(t);
+      // An agent makes the folder, then its files: look once it has settled.
+      t = setTimeout(() => void this.discover([repo]), 300);
+    });
+    this.workRoots.set(repo.toLowerCase(), () => {
+      clearTimeout(t);
+      stop();
+    });
   }
 
   // ---------- mutations ----------
@@ -640,11 +697,11 @@ export class Store {
    * New work item from any text: a pasted Jira ticket, a prompt, a note, or nothing at all
    * (then the title, or a made-up key, names it).
    */
-  async intake(o: { text: string; title?: string; repo: string; branch: string; base: string }): Promise<{ ok: true; item: string; key: string; status: ItemStatus } | { ok: false; error: string }> {
+  async intake(o: { text: string; title?: string; repo: string; branch: string; base: string }): Promise<{ ok: true; item: string; key: string } | { ok: false; error: string }> {
     const plan = planIntake(o.text, o.title ?? '', path.basename(o.repo), await this.keysIn(o.repo));
     const dir = workDir({ repo: o.repo, key: plan.key });
     if ((await this.fs.readFile(path.join(dir, 'task.md'))) !== null) {
-      return { ok: false, error: `${plan.key} already exists in this repo. Pick it under "Existing".` };
+      return { ok: false, error: `${plan.key} already exists in this repo: it is on the board, or in the archive.` };
     }
     const now = this.now();
     const today = now.toISOString().slice(0, 10);
@@ -656,10 +713,7 @@ export class Store {
       taskMd({ key: plan.key, title: plan.title }, { phase: SPEC, repo: o.repo, branch: o.branch, base: o.base, logLine: logLine(now, 'intake') }),
     );
     const r = await this.addExisting(o.repo, plan.key, plan.title);
-    // WIP-1: with another item active on this branch the new one waits in the backlog.
-    const backlog = this.blockers(r.item).length > 0;
-    if (backlog) await this.setStatus(r.item, 'backlog', 'backlog · branch busy');
-    return { ...r, key: plan.key, status: backlog ? ('backlog' as const) : ('active' as const) };
+    return { ...r, key: plan.key };
   }
 
   async addExisting(repo: string, key: string, title: string): Promise<{ ok: true; item: string }> {

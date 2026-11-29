@@ -1,8 +1,8 @@
 import type { ItemView } from '../core/store';
-import type { ExistingItem, ProjectFolder } from '../shared/api';
+import type { ProjectFolder } from '../shared/api';
 import { actions } from './actions';
 import { api, dot, h, relTime } from './dom';
-import { ensureActive } from './board';
+import { itemInFolder } from './board';
 import { state } from './state';
 import { confirmBox, modal, toast } from './ui';
 
@@ -13,13 +13,11 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
   const list = h('ul.pick-list');
   let folders: ProjectFolder[] = [];
   let selected = 0;
-  // WIP-1: a new session joins the folder's active work item, unless I untick it.
+  // A new session joins the folder's work item (when there is just one), unless I untick it.
   const join = h('input', { type: 'checkbox', checked: true });
   const joinText = h('span');
   const joinRow = h('label.check.join', {}, join, ' ', joinText);
-  const norm = (p: string) => p.toLowerCase().replace(/[\\/]+$/, '');
-  const activeIn = (f: ProjectFolder | undefined) =>
-    f ? state.board.items.find((i) => i.status === 'active' && i.phase !== 'done' && norm(i.repo) === norm(f.path)) : undefined;
+  const activeIn = (f: ProjectFolder | undefined) => (f ? itemInFolder(state.board.items, f.path) : undefined);
   const open = async (f: ProjectFolder | undefined) => {
     if (!f) return;
     close();
@@ -75,26 +73,14 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
   void load();
 }
 
-// ---------- new or existing work item (FLOW-1, FLOW-2) ----------
+// ---------- new work item (FLOW-1, FLOW-2) ----------
 
 /**
- * One dialog for both: pick a work item that already has a .work folder, or start a new one
- * with or without a prompt. Where the text comes from (Jira, a note, nothing) doesn't matter.
+ * Start a new one with or without a prompt. Where the text comes from (Jira, a note, nothing)
+ * doesn't matter. Existing .work folders need no dialog: they show up on the board by themselves.
  */
-export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
-  const tabNew = h('button.seg', { text: 'New' });
-  const tabExisting = h('button.seg', { text: 'Existing' });
+export function intakeDialog(): void {
   const paneNew = h('div.form.intake');
-  const paneExisting = h('div.form');
-  const show = (which: 'new' | 'existing') => {
-    tabNew.classList.toggle('active', which === 'new');
-    tabExisting.classList.toggle('active', which === 'existing');
-    paneNew.classList.toggle('hidden', which !== 'new');
-    paneExisting.classList.toggle('hidden', which !== 'existing');
-    if (which === 'new') text.focus();
-  };
-  tabNew.onclick = () => show('new');
-  tabExisting.onclick = () => show('existing');
 
   // --- new ---
   const text = h('textarea.intake-text', { rows: 8, placeholder: 'Optional. A prompt, a note, a pasted Jira ticket, or nothing.' });
@@ -163,16 +149,11 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
     }
     close();
     if (!andStart) {
-      toast(r.status === 'backlog' ? `${r.key} created in the backlog: another work item is active on this branch.` : `${r.key} created.`);
+      toast(`${r.key} created.`);
       return;
     }
     // A new item starts with /spec, which reads ticket.md.
     await actions.refreshBoard();
-    const card = state.board.items.find((c) => c.id === r.item);
-    if (card && !(await ensureActive(card))) {
-      toast(`${r.key} waits in the backlog.`);
-      return;
-    }
     actions.opened(await api.startStep(r.item));
   };
 
@@ -192,37 +173,10 @@ export function intakeDialog(start: 'new' | 'existing' = 'new'): void {
     ),
   );
 
-  // --- existing ---
-  const list = h('ul.plain', {}, h('li.muted', { text: 'Looking for .work folders…' }));
-  paneExisting.append(h('p.muted', { text: 'Work items in the .work folders of your projects that are not on the board yet.' }), list);
-  void api.scanExisting().then((found: ExistingItem[]) => {
-    tabExisting.textContent = `Existing (${found.length})`;
-    list.replaceChildren(
-      ...found.map((e) =>
-        h(
-          'li.row',
-          {},
-          h('div.grow', {}, h('strong', { text: e.key }), ` ${e.title}`, h('div.muted.small', { text: e.repo })),
-          h('button.primary', {
-            text: 'Add',
-            onclick: async (ev: MouseEvent) => {
-              (ev.target as HTMLButtonElement).replaceWith(h('span.muted', { text: 'added' }));
-              await api.addExisting(e);
-            },
-          }),
-        ),
-      ),
-    );
-    if (found.length === 0) list.replaceChildren(h('li.muted', { text: 'None found: every work item is on the board already.' }));
-  });
-
-  const body = h('div', {}, h('div.segs', {}, tabNew, tabExisting), paneNew, paneExisting);
-  const close = modal('Work item', body, { wide: true });
-  show(start);
+  const close = modal('New work item', paneNew, { wide: true });
   void loadRepos();
+  text.focus();
 }
-
-export const existingDialog = () => intakeDialog('existing');
 
 // ---------- detail (ATT-6) ----------
 

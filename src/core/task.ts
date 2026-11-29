@@ -91,6 +91,19 @@ export function setFront(md: string, values: Partial<Record<string, string>>): s
   return `---${nl}${out.join(nl)}${nl}---${m[2] || nl}${md.slice(m[0].length)}`;
 }
 
+/** Removes frontmatter keys; everything else stays byte for byte. */
+export function dropFront(md: string, keys: string[]): string {
+  const m = FRONT.exec(md);
+  if (!m) return md;
+  const nl = eol(md);
+  const drop = new Set(keys);
+  const lines = m[1].split(/\r?\n/).filter((line) => {
+    const kv = /^([A-Za-z0-9_-]+):/.exec(line);
+    return !(kv && drop.has(kv[1]));
+  });
+  return `---${nl}${lines.join(nl)}${nl}---${m[2] || nl}${md.slice(m[0].length)}`;
+}
+
 /**
  * Appends a log entry after the last one, so text after the log (like a closing comment)
  * stays where it is. Without any entry yet, a "# Log" section is added at the end.

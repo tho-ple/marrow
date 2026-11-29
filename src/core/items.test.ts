@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeItems, addItem, archive, archivedItems, buildDetail, canArchive, emptyRegistry, itemStatus, refId, restore, slotHolders, slotOf } from './items';
+import { activeItems, addItem, archive, archivedItems, buildDetail, canArchive, docTitle, emptyRegistry, guessItem, harmonize, refId, restore, sharing } from './items';
 import type { StatusFile } from './status';
 
 const status = (id: string, over: Partial<StatusFile> = {}): StatusFile => ({
@@ -50,20 +50,63 @@ describe('archive', () => {
   });
 });
 
-describe('one active work item per repo and branch (WIP-1)', () => {
-  const items = [
-    { id: 'a', slot: slotOf('C:/R', 'main'), status: 'active' as const, phase: 'spec' },
-    { id: 'b', slot: slotOf('c:/r', 'main'), status: 'backlog' as const, phase: 'spec' },
-    { id: 'c', slot: slotOf('C:/R', 'feature'), status: 'active' as const, phase: 'spec' },
-    { id: 'd', slot: slotOf('C:/R', 'main'), status: 'active' as const, phase: 'done' },
-  ];
-  it('counts only active, unfinished items on the same repo and branch', () => {
-    expect(slotHolders(items, 'b', items[1].slot)).toEqual(['a']);
-    expect(slotHolders(items, 'a', items[0].slot)).toEqual([]);
-    expect(slotHolders(items, 'x', slotOf('C:/R', 'feature'))).toEqual(['c']);
+describe('harmonize: every item in one shape', () => {
+  const repo = 'C:\\Projekte\\shop';
+  it('folds old phases, drops old keys, renames the old log heading and takes this machine’s repo path', () => {
+    const md = '---\nkey: K-1\ntitle: Export orders\ntrack: feature\nphase: debrief\nrepo: D:\\elsewhere\\shop\nbranch: main\nstate: backlog\n---\n\n# Gate log\n\n- 2026-11-01 · intake\n';
+    const h = harmonize({ key: 'K-1', repo, md, spec: null, ticket: null });
+    expect(h.md).toBe(`---\nkey: K-1\ntitle: Export orders\nphase: work\nrepo: ${repo}\nbranch: main\n---\n\n# Log\n\n- 2026-11-01 · intake\n`);
+    expect(h.changes).toEqual(['phase debrief → work', 'track, state dropped']);
   });
-  it('reads backlog from task.md; older items without a state are active', () => {
-    expect(itemStatus({ state: 'backlog' })).toBe('backlog');
-    expect(itemStatus({})).toBe('active');
+
+  it('leaves a harmonized item byte for byte alone', () => {
+    const md = `---\nkey: K-1\ntitle: Export orders\nphase: spec\nrepo: ${repo}\n---\n\n# Log\n`;
+    expect(harmonize({ key: 'K-1', repo, md, spec: '# Spec: Something else (K-1)', ticket: null })).toEqual({ md, changes: [] });
+  });
+
+  it('replaces a title that is just a pasted prompt with the one the spec gives itself', () => {
+    const md = `---\nkey: K-5\ntitle: i have designed a brand kit "C:\\x.zip" rebrand t\nphase: work\nrepo: ${repo}\n---\n`;
+    const h = harmonize({ key: 'K-5', repo, md, spec: '# Spec: Rebrand to Marrow (K-5)\n\nbody', ticket: null });
+    expect(h.md).toContain('title: Rebrand to Marrow\n');
+    expect(h.changes).toEqual(['title from the docs']);
+  });
+
+  it('gives a folder an agent made by hand (no task.md) a task.md', () => {
+    const h = harmonize({ key: 'K-7', repo, md: '', spec: null, ticket: '# K-7: Status at a glance\n' });
+    expect(h.md).toBe(`---\nkey: K-7\ntitle: Status at a glance\nphase: spec\nrepo: ${repo}\n---\n`);
+    expect(h.changes).toEqual(['task.md added']);
+  });
+
+  it('reads the title docs give themselves', () => {
+    expect(docTitle('# Spec: Agency over workflow (COCKPIT-4)\n', 'COCKPIT-4')).toBe('Agency over workflow');
+    expect(docTitle('intro\n# COCKPIT-6: Commit fails\n', 'COCKPIT-6')).toBe('Commit fails');
+    expect(docTitle('# COCKPIT-6\n', 'COCKPIT-6')).toBeNull();
+    expect(docTitle(null, 'K')).toBeNull();
+  });
+});
+
+describe('which item a session works on, when nobody said', () => {
+  const items = [
+    { id: 'a', key: 'K-1', repo: 'C:/R', folder: 'C:/R' },
+    { id: 'b', key: 'K-2', repo: 'C:/R', folder: 'C:/R-k-2' },
+    { id: 'c', key: 'K-12', repo: 'C:/R', folder: 'C:/R' },
+  ];
+  it('runs in an item’s own worktree', () => {
+    expect(guessItem({ cwd: 'C:\\R-k-2\\src' }, items)).toBe('b');
+    // Not a prefix match across folder names.
+    expect(guessItem({ cwd: 'C:/R-k-20' }, items)).toBeNull();
+  });
+  it('names the key in its first prompt, in that item’s repo', () => {
+    expect(guessItem({ cwd: 'C:/R', firstPrompt: '/spec K-1' }, items)).toBe('a');
+    expect(guessItem({ cwd: 'C:/R/sub', firstPrompt: 'look at .work/K-12/spec.md' }, items)).toBe('c');
+    expect(guessItem({ cwd: 'C:/Other', firstPrompt: '/spec K-1' }, items)).toBeNull();
+    expect(guessItem({ cwd: 'C:/R', firstPrompt: 'K-1 and K-12' }, items)).toBeNull();
+    expect(guessItem({ cwd: 'C:/R', firstPrompt: 'refactor the login' }, items)).toBeNull();
+  });
+  it('lists the open items sharing a folder (and so uncommitted changes)', () => {
+    const open = items.map((i) => ({ ...i, open: i.id !== 'c' }));
+    expect(sharing(open, 'a')).toEqual([]);
+    expect(sharing(items.map((i) => ({ ...i, open: true })), 'a')).toEqual(['K-12']);
+    expect(sharing(items.map((i) => ({ ...i, open: true })), 'b')).toEqual([]);
   });
 });
