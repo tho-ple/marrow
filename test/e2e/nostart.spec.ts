@@ -61,6 +61,7 @@ test('opening a spec any way opens no Claude session (OPEN-2)', async () => {
     await page.locator(`.branch:has(> .node.spec[data-key="${key}"]) [data-art="#overview"]`).click();
     await page.locator(`.branch:has(> .node.spec[data-key="${key}"]) [data-art="#changes"]`).click();
     await card(page, key).hover();
+    await card(page, key).hover();
     await card(page, key).locator('.more').click();
     await page.click('.menu-pop button:has-text("Details and log")');
     await page.click('.modal button:text-is("Open spec")');

@@ -1,7 +1,8 @@
 import { $, h } from './dom';
+import { icon } from './icons';
 
 /** Modal dialog in the page (never a browser dialog). Returns a close function. */
-export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; onClose?: () => void } = {}): () => void {
+export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; bare?: boolean; onClose?: () => void } = {}): () => void {
   const root = $('modal-root');
   const close = () => {
     wrap.remove();
@@ -24,7 +25,7 @@ export function modal(title: string, body: HTMLElement, opts: { wide?: boolean; 
         if (e.target === wrap) close();
       },
     },
-    h('div.modal', { class: opts.wide ? 'wide' : '', role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', { text: title }), h('button.x', { title: 'Close (Esc)', onclick: close }, '×')), body),
+    h('div.modal', { class: `${opts.wide ? 'wide' : ''} ${opts.bare ? 'bare' : ''}`, role: 'dialog', 'aria-label': title }, opts.bare ? null : h('header', {}, h('h2', { text: title }), h('button.x', { title: 'Close (Esc)', 'aria-label': 'Close', onclick: close }, icon('x', 16))), body),
   );
   root.append(wrap);
   document.addEventListener('keydown', onKey, true);

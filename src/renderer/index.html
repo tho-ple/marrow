@@ -17,20 +17,24 @@
     <!-- IDE-1: Rider's anatomy. The spec is the solution, the agent's artifacts are the code. -->
     <header class="bar">
       <span class="brand"><img class="brand-mark" src="logo.svg" alt="" />Marrow</span>
+      <button id="toggle-explorer" class="icon-btn" data-icon="sidebar" data-icon-size="16" title="Show or hide the sidebar (Ctrl+B)" aria-label="Toggle sidebar"></button>
       <span id="crumb" class="crumb"></span>
       <span class="spacer"></span>
-      <button id="search" class="search" title="Search specs, artifacts and sessions (Ctrl+K)">Search specs, artifacts, sessions <kbd>Ctrl K</kbd></button>
-      <button id="open-settings" title="Settings">⚙</button>
+      <button id="toggle-review" class="icon-btn" data-icon="review" data-icon-size="16" title="Show or hide artifacts and changes (Ctrl+D)" aria-label="Toggle review panel"></button>
+      <button id="search" class="search" data-icon="search" title="Search specs, artifacts and sessions (Ctrl+K)">Search <kbd>Ctrl K</kbd></button>
+      <button id="open-settings" class="icon-btn" data-icon="settings" data-icon-size="16" title="Settings" aria-label="Settings"></button>
     </header>
     <main class="ide">
       <aside id="explorer" class="explorer">
         <div class="ex-head">
           <span class="ex-title">Specs</span>
           <span class="spacer"></span>
-          <button id="new-spec" title="New spec from a prompt (Ctrl+Shift+N)">+ New</button>
-          <button id="open-spec" title="Resume a parked spec, open a spec-kit feature or a closed session">Open…</button>
-          <button id="new-claude" title="Claude session without a spec (Ctrl+T)">❯ Session</button>
-          <button id="new-shell" title="Shell without a spec (Ctrl+Shift+T)">$</button>
+          <button id="open-spec" class="icon-btn" data-icon="folder" title="Open: resume a parked spec, a spec-kit feature or a closed session" aria-label="Open"></button>
+          <button id="new-claude" class="icon-btn" data-icon="chat" title="Claude session without a spec (Ctrl+T)" aria-label="New session"></button>
+          <button id="new-shell" class="icon-btn" data-icon="terminal" title="Shell without a spec (Ctrl+Shift+T)" aria-label="New shell"></button>
+        </div>
+        <div class="ex-new">
+          <button id="new-spec" class="new-spec" data-icon="pen" title="New spec from a prompt (Ctrl+Shift+N)">New spec <kbd>Ctrl Shift N</kbd></button>
         </div>
         <div id="tree" class="tree" role="tree"></div>
         <div id="usage" class="usage-panel" title="Claude usage: click for more"></div>
@@ -44,7 +48,6 @@
         <div id="welcome" class="welcome"></div>
       </section>
     </main>
-    <footer id="status" class="status"></footer>
     <div id="modal-root"></div>
     <div id="toasts" class="toasts" aria-live="polite"></div>
     <script src="renderer.js"></script>

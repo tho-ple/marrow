@@ -19,7 +19,7 @@ const fonts = {
 const node = { bundle: true, sourcemap: true, logLevel: 'warning', platform: 'node', format: 'cjs', target: 'node22' };
 
 await Promise.all([
-  build({ ...node, entryPoints: ['src/main/main.ts'], outfile: 'dist/main.js', external: ['electron', 'node-pty'] }),
+  build({ ...node, entryPoints: ['src/main/main.ts'], outfile: 'dist/main.js', external: ['electron', 'node-pty', '@anthropic-ai/claude-agent-sdk'] }),
   build({ ...node, entryPoints: ['src/main/preload.ts'], outfile: 'dist/preload.js', external: ['electron'] }),
   // The hook runs once per Claude event: plain Node, no source map, nothing but fs/path/os.
   build({ ...node, sourcemap: false, entryPoints: ['src/hook/hook.ts'], outfile: 'dist/cockpit-hook.js' }),

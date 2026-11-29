@@ -2,6 +2,7 @@ import { actions } from './actions';
 import { folderPicker, newSpecDialog, openDialog, settingsDialog } from './dialogs';
 import { api, h } from './dom';
 import { allSessions } from './entries';
+import { icon, type IconName } from './icons';
 import { CHANGES, type Pane } from './pane';
 import { state } from './state';
 import { modal } from './ui';
@@ -13,12 +14,18 @@ interface Hit {
   text: string;
   what: string;
   go: () => void;
+  ic?: IconName;
 }
+
+/** The icon of a hit, by what it is (t3code shows one in front of every palette row). */
+const iconOf = (x: Hit): IconName =>
+  x.ic ?? (x.what.startsWith('spec') || x.what.startsWith('parked') ? 'spec' : x.text === 'overview' ? 'overview' : x.text === 'changes' ? 'changes' : x.what.startsWith('artifact') ? 'file' : x.what.startsWith('shell') ? 'terminal' : x.what.startsWith('session') ? 'chat' : 'chevron');
 
 /** IDE-7: search everywhere (Ctrl+K): specs, their artifacts, sessions and the main commands. */
 export function palette(pane: Pane): void {
   if (document.querySelector('.palette')) return;
   const input = h('input.palette-q', { type: 'text', placeholder: 'Search specs, artifacts, sessions, commands…', autofocus: true, spellcheck: false }) as HTMLInputElement;
+  const field = h('div.palette-field', {}, icon('search', 16), input);
   const list = h('ul.palette-list', { role: 'listbox' });
   const hits: Hit[] = [];
   for (const it of state.board.items) {
@@ -28,17 +35,17 @@ export function palette(pane: Pane): void {
   }
   for (const p of state.board.parked) hits.push({ key: p.key, text: p.title, what: `parked · stopped in ${p.phase}`, go: () => void openDialog() });
   for (const s of allSessions()) {
-    const key = s.item ? (state.board.items.find((i) => i.id === s.item)?.key ?? '') : s.kind === 'shell' ? '$' : '❯';
+    const key = s.item ? (state.board.items.find((i) => i.id === s.item)?.key ?? '') : '';
     hits.push({ key, text: s.name, what: `${s.kind === 'shell' ? 'shell' : 'session'}${s.item ? '' : ' without a spec'}`, go: () => actions.showSession(s) });
   }
-  const cmd = (text: string, go: () => void) => hits.push({ key: '›', text, what: 'command', go });
-  cmd('New spec…', () => newSpecDialog());
-  cmd('Open… (parked, spec-kit, closed sessions)', () => void openDialog());
-  cmd('New Claude session without a spec', () => folderPicker('claude'));
-  cmd('New shell', () => folderPicker('shell'));
+  const cmd = (text: string, go: () => void, ic: IconName = 'chevron') => hits.push({ key: '', text, what: 'command', go, ic });
+  cmd('New spec…', () => newSpecDialog(), 'pen');
+  cmd('Open… (parked, spec-kit, closed sessions)', () => void openDialog(), 'folder');
+  cmd('New Claude session without a spec', () => folderPicker('claude'), 'chat');
+  cmd('New shell', () => folderPicker('shell'), 'terminal');
   cmd('Edit workflows', () => void workflowEditor());
   cmd('Usage details', () => void usageDialog());
-  cmd('Settings', () => void settingsDialog());
+  cmd('Settings', () => void settingsDialog(), 'settings');
 
   // Docs of every spec, listed once the palette is open (one call per spec, in parallel).
   void Promise.all(
@@ -56,7 +63,7 @@ export function palette(pane: Pane): void {
     sel = Math.min(sel, Math.max(0, shown.length - 1));
     list.replaceChildren(
       ...shown.map((x, i) =>
-        h('li', { class: i === sel ? 'sel' : '', role: 'option', onmousedown: (e: MouseEvent) => (e.preventDefault(), go(x)) }, h('span.p-key', { text: x.key }), h('span.p-text', { text: x.text }), h('span.p-what', { text: x.what })),
+        h('li', { class: i === sel ? 'sel' : '', role: 'option', onmousedown: (e: MouseEvent) => (e.preventDefault(), go(x)) }, h('span.p-ic', {}, icon(iconOf(x), 14)), x.key ? h('span.p-key', { text: x.key }) : null, h('span.p-text', { text: x.text }), h('span.p-what', { text: x.what })),
       ),
     );
     if (shown.length === 0) list.append(h('li.muted', { text: 'Nothing found.' }));
@@ -75,6 +82,7 @@ export function palette(pane: Pane): void {
     e.preventDefault();
     draw();
   });
-  const close = modal('Search', h('div.palette', {}, input, list));
+  const foot = h('div.palette-foot', {}, h('span', {}, h('kbd', { text: '↑↓' }), ' move'), h('span', {}, h('kbd', { text: 'Enter' }), ' open'), h('span', {}, h('kbd', { text: 'Esc' }), ' close'));
+  const close = modal('Search', h('div.palette', {}, field, list, foot), { bare: true });
   draw();
 }

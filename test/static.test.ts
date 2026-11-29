@@ -22,7 +22,17 @@ const TELEMETRY = [
 ];
 
 function runtimePackages(): string[] {
-  const out = execSync('npm ls --omit=dev --all --json', { cwd: ROOT, encoding: 'utf8' });
+  // PRIV-1: the Agent SDK's peers (@anthropic-ai/sdk, zod, the MCP SDK) are left out on purpose
+  // (.npmrc): it loads none of them. npm ls reports them missing and exits non-zero; the list it
+  // prints is still complete, so read it and check every package that is there.
+  let out: string;
+  try {
+    out = execSync('npm ls --omit=dev --all --json', { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (e) {
+    out = String((e as { stdout?: string }).stdout ?? '');
+    const problems = (JSON.parse(out) as { problems?: string[] }).problems ?? [];
+    expect(problems.filter((p) => !/^missing: (@anthropic-ai\/sdk|@modelcontextprotocol\/sdk|zod)@\S+, required by @anthropic-ai\/claude-agent-sdk@/.test(p))).toEqual([]);
+  }
   const names = new Set<string>();
   const walk = (deps: Record<string, { dependencies?: Record<string, unknown> }> | undefined) => {
     for (const [name, d] of Object.entries(deps ?? {})) {

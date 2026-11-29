@@ -49,10 +49,11 @@ import {
 } from '../core/workflows';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
-import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo, WorkflowFile, WorkflowView } from '../shared/api';
+import type { ChatAnswer, PermissionMode, CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo, WorkflowFile, WorkflowView } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
+import { Chat, chatAvailable, sdkQuery } from './chat';
 
 // NAME-1: the name people see. Internals (data folder, cockpit-cli, COCKPIT_* vars) keep theirs (D1).
 const APP_NAME = 'Marrow';
@@ -204,8 +205,60 @@ const store = new Store(nodeFs, dataDir);
 // Test runs may look at what the store reads and watches (T34).
 if (testMode) (globalThis as { __cockpitStore?: Store }).__cockpitStore = store;
 const ptys = new Map<string, Pty>();
+/** CHAT-1: Claude sessions shown as chats, by tab id. */
+const chats = new Map<string, { chat: Chat; title: string; item: string | null }>();
 
-const ownTabs = () => new Set([...ptys.values()].filter((p) => p.alive && p.kind === 'claude').map((p) => p.tab));
+const ownTabs = () => new Set([...[...ptys.values()].filter((p) => p.alive && p.kind === 'claude').map((p) => p.tab), ...[...chats.values()].filter((c) => c.chat.alive).map((c) => c.chat.tab)]);
+
+const claudePath = () => which('claude') ?? 'claude.exe';
+const loadQuery = sdkQuery();
+/** Chats unless I chose terminals; the e2e tests' stub CLI is a terminal unless they ask for the chat stub. */
+const wantsChat = (o: OpenClaude) => !o.terminal && (settings.sessionUi ?? (process.env.COCKPIT_CLAUDE && !process.env.COCKPIT_CHAT_STUB ? 'terminal' : 'chat')) === 'chat' && chatAvailable(claudePath());
+
+function chatInfo(c: { chat: Chat; title: string; item: string | null }): TabInfo {
+  return { tab: c.chat.tab, kind: 'claude', title: c.title, cwd: c.chat.cwd, item: c.item, ui: 'chat' };
+}
+
+function openChat(o: OpenClaude, focus = true): TabInfo {
+  const tab = newTabId();
+  const env: Record<string, string> = { COCKPIT_TAB: tab };
+  const item = o.item ? store.item(o.item) : undefined;
+  if (item) {
+    env.COCKPIT_TICKET = item.ref.key;
+    env.COCKPIT_PHASE = o.phase ?? item.front.phase;
+  }
+  const prompt = o.prompt?.trim() || null;
+  const i = o.args?.indexOf('--resume') ?? -1;
+  const resume = i >= 0 ? (o.args![i + 1] ?? null) : null;
+  const title = o.title ?? (prompt ? prompt.split('\n')[0].slice(0, 40) : path.basename(o.cwd) || 'claude');
+  const chat = new Chat(
+    {
+      dataDir,
+      claudePath: claudePath(),
+      queryFn: loadQuery,
+      emit: (t, ev, n) => send({ kind: 'chat', tab: t, ev, n }),
+      exited: (t) => {
+        send({ kind: 'pty-exit', tab: t, code: 0 });
+        setTimeout(() => {
+          for (const s of store.liveSessions()) if (s.tab === t) void store.markEnded(s.id);
+          chats.delete(t);
+          pushBoard();
+        }, 1500);
+      },
+    },
+    tab,
+    o.cwd,
+    env,
+    resume,
+  );
+  const entry = { chat, title, item: o.item ?? null };
+  chats.set(tab, entry);
+  void chat.start(prompt, 'default').catch((e) => send({ kind: 'toast', text: `Could not start claude: ${(e as Error).message}` }));
+  const info = chatInfo(entry);
+  send({ kind: 'tab-opened', info, focus });
+  pushBoard();
+  return info;
+}
 
 let boardTimer: NodeJS.Timeout | undefined;
 function pushBoard(): void {
@@ -249,6 +302,7 @@ function onPtyExit(p: Pty, code: number): void {
 }
 
 function openClaude(o: OpenClaude, focus = true): TabInfo {
+  if (wantsChat(o)) return openChat(o, focus);
   const { file, pre } = claudeCommand();
   const args = [...pre, ...(o.args ?? [])];
   const prompt = o.prompt?.trim();
@@ -793,17 +847,41 @@ function registerIpc(): void {
     const p = ptys.get(tab);
     if (p?.alive && cols > 0 && rows > 0) p.proc.resize(Math.floor(cols), Math.floor(rows));
   });
-  handle('isRunning', (tab: string) => ptys.get(tab)?.alive ?? false);
+  handle('isRunning', (tab: string) => ptys.get(tab)?.alive ?? chats.get(tab)?.chat.alive ?? false);
+  handle('chatLog', (tab: string) => {
+    const c = chats.get(tab)?.chat;
+    return c ? { from: c.seq - c.log.length, events: c.log } : { from: 0, events: [] };
+  });
+  handle('chatSend', (tab: string, text: string) => chats.get(tab)?.chat.send(String(text ?? '')));
+  handle('chatInterrupt', (tab: string) => chats.get(tab)?.chat.interrupt());
+  handle('chatAnswer', (tab: string, req: string, a: ChatAnswer) => chats.get(tab)?.chat.answer(req, a));
+  handle('chatMode', (tab: string, mode: PermissionMode) => chats.get(tab)?.chat.setMode(mode));
+  handle('chatToTerminal', async (tab: string) => {
+    const c = chats.get(tab);
+    const id = c?.chat.sessionId;
+    if (!c || !id) return null;
+    c.chat.close();
+    await new Promise((r) => setTimeout(r, 400));
+    return openClaude({ cwd: c.chat.cwd, args: ['--resume', id], item: c.item, title: c.title, terminal: true });
+  });
   handle('closeTab', (tab: string) => {
+    const c = chats.get(tab);
+    if (c) {
+      if (c.chat.alive) c.chat.close();
+      else chats.delete(tab);
+      return;
+    }
     const p = ptys.get(tab);
     if (p?.alive) p.proc.kill();
     else if (p) ptys.delete(tab);
   });
   handle('sendPrompt', (tab: string, text: string) => {
+    const c = chats.get(tab);
+    if (c?.chat.alive) return c.chat.send(text);
     const p = ptys.get(tab);
     if (p?.alive) pasteAndSubmit(p, text);
   });
-  handle('tabs', () => [...ptys.values()].filter((p) => p.alive).map(tabInfo));
+  handle('tabs', () => [...[...ptys.values()].filter((p) => p.alive).map(tabInfo), ...[...chats.values()].filter((c) => c.chat.alive).map(chatInfo)]);
   handle('resume', async (id: string) => {
     const s = await store.findSession(id);
     if (!s) return null;
@@ -1193,6 +1271,7 @@ app.on('second-instance', showWindow);
 app.on('before-quit', () => {
   quitting = true;
   for (const p of ptys.values()) if (p.alive) p.proc.kill();
+  for (const c of chats.values()) c.chat.close();
   store.close();
   diffStop?.();
 });

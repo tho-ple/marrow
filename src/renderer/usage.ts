@@ -2,6 +2,7 @@ import { current, elapsed, FIVE_HOURS, WEEK, type LimitWindow } from '../core/li
 import { compact, type UsageRow } from '../core/usage';
 import type { LimitsView, UsageView } from '../shared/api';
 import { $, api, h } from './dom';
+import { icon } from './icons';
 import { modal } from './ui';
 
 let view: LimitsView = { limits: null, statusLine: 'off' };
@@ -60,7 +61,7 @@ export function renderUsagePanel(): void {
   const total = summary?.week.tokens ?? 0;
   el.className = `usage-panel${open ? ' open' : ''}`;
   el.replaceChildren(h('div.u-body', {},
-    h('div.u-head', {}, h('span', { text: `${open ? '▾' : '▸'} Usage` }), open ? h('button.link', { text: 'details…', onclick: (e: MouseEvent) => (e.stopPropagation(), void usageDialog()) }) : null),
+    h('div.u-head', {}, h('span.u-title', {}, h('span.tw', { class: open ? 'down' : '' }, icon('chevron', 12)), 'Usage'), open ? h('button.link', { text: 'details…', onclick: (e: MouseEvent) => (e.stopPropagation(), void usageDialog()) }) : null),
     bar('5 h', five, FIVE_HOURS),
     bar('Week', week, WEEK),
     open

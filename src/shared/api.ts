@@ -20,6 +20,40 @@ export interface TabInfo {
   title: string;
   cwd: string;
   item: string | null;
+  /** CHAT-1: a Claude session shown as a chat (Agent SDK) rather than a terminal. */
+  ui?: 'chat' | 'terminal';
+}
+
+/** CHAT-1: a block of an assistant message as the chat shows it. */
+export type ChatBlock =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
+  | { type: 'tool'; id: string; name: string; input: Record<string, unknown> };
+
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan';
+
+/** CHAT-1: what happens in a chat session, in order. Main keeps the log, so a reload can replay it. */
+export type ChatEvent =
+  | { t: 'init'; sessionId: string; commands: string[]; model: string; cwd: string }
+  | { t: 'user'; id: string; text: string }
+  /** Streaming text of the assistant message `id`; the full block follows as 'assistant'. */
+  | { t: 'delta'; id: string; text: string }
+  | { t: 'assistant'; id: string; blocks: ChatBlock[] }
+  | { t: 'tool-result'; toolId: string; text: string; error: boolean }
+  | { t: 'permission'; req: string; tool: string; input: Record<string, unknown>; reason: string | null; canAlways: boolean }
+  | { t: 'permission-done'; req: string; decision: 'allow' | 'deny' | 'always' }
+  | { t: 'busy'; busy: boolean }
+  | { t: 'result'; ok: boolean; ms: number; error: string | null }
+  | { t: 'mode'; mode: PermissionMode }
+  | { t: 'error'; text: string }
+  | { t: 'exit' };
+
+export interface ChatAnswer {
+  decision: 'allow' | 'deny' | 'always';
+  /** Deny: what to tell Claude instead. */
+  message?: string;
+  /** AskUserQuestion: question text -> chosen label(s). */
+  answers?: Record<string, string>;
 }
 
 export interface OpenClaude {
@@ -32,6 +66,8 @@ export interface OpenClaude {
   item?: string | null;
   phase?: string | null;
   title?: string;
+  /** CHAT-1: open as a terminal even when chats are the default. */
+  terminal?: boolean;
 }
 
 export interface PaneDoc {
@@ -66,6 +102,8 @@ export interface Settings {
   editor: string;
   /** IDE-1: how many specs and sessions may ask or work at once before the quiet line turns red. */
   wipLimit: number;
+  /** CHAT-1: how Claude sessions open: as a chat (default) or as a terminal. */
+  sessionUi?: 'chat' | 'terminal';
 }
 
 /** IDE-5: a spec-kit feature folder that isn't an item yet. */
@@ -189,6 +227,7 @@ export type MainEvent =
   | { kind: 'board'; board: BoardView }
   | { kind: 'pty-data'; tab: string; data: string }
   | { kind: 'pty-exit'; tab: string; code: number }
+  | { kind: 'chat'; tab: string; ev: ChatEvent; n: number }
   | { kind: 'tab-opened'; info: TabInfo; focus: boolean }
   | { kind: 'focus-tab'; tab: string }
   | { kind: 'doc'; item: string; rel: string }
@@ -213,6 +252,15 @@ export interface CockpitApi {
   openClaude(o: OpenClaude): Promise<TabInfo>;
   openShell(cwd: string): Promise<TabInfo>;
   write(tab: string, data: string): void;
+  // chats (CHAT-1)
+  /** The chat so far; `from` is the number of the first event in it. */
+  chatLog(tab: string): Promise<{ from: number; events: ChatEvent[] }>;
+  chatSend(tab: string, text: string): Promise<void>;
+  chatInterrupt(tab: string): Promise<void>;
+  chatAnswer(tab: string, req: string, answer: ChatAnswer): Promise<void>;
+  chatMode(tab: string, mode: PermissionMode): Promise<void>;
+  /** Closes the chat and resumes the same session in a terminal. */
+  chatToTerminal(tab: string): Promise<TabInfo | null>;
   resize(tab: string, cols: number, rows: number): void;
   isRunning(tab: string): Promise<boolean>;
   closeTab(tab: string): Promise<void>;

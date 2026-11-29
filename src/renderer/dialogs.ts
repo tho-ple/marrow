@@ -397,6 +397,8 @@ export async function settingsDialog(): Promise<void> {
   const notify = h('input', { type: 'checkbox', checked: s.notify });
   const editor = h('input', { type: 'text', value: s.editor ?? '', placeholder: 'empty = Rider' });
   const wip = h('input', { type: 'number', min: 1, max: 20, value: s.wipLimit ?? 3 }) as HTMLInputElement;
+  const ui = h('select', {}, h('option', { value: 'chat', text: 'Chat (like t3code)' }), h('option', { value: 'terminal', text: 'Terminal (Claude Code’s own screen)' })) as HTMLSelectElement;
+  ui.value = s.sessionUi ?? 'chat';
   const found = h('span.muted.small');
   void api.editorName().then((n) => (found.textContent = n ? `Code links open in: ${n}` : 'No Rider found: set the editor (e.g. the path to rider64.exe or code).'));
   const body = h(
@@ -406,7 +408,8 @@ export async function settingsDialog(): Promise<void> {
     h('label.check', {}, notify, ' Windows notification when a session needs input'),
     h('label', {}, 'Editor for code links (rider64.exe, code, …)', editor, found),
     h('label', {}, 'Work in progress limit (specs and sessions asking or working)', wip),
-    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim(), wipLimit: Math.max(1, Number(wip.value) || 3) }), (state.wipLimit = Math.max(1, Number(wip.value) || 3)), void actions.refreshBoard(), close()) })),
+    h('label', {}, 'New Claude sessions open as', ui, h('span.muted.small', { text: 'A chat can always go on in a terminal, with the same session.' })),
+    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim(), wipLimit: Math.max(1, Number(wip.value) || 3), sessionUi: ui.value as 'chat' | 'terminal' }), (state.wipLimit = Math.max(1, Number(wip.value) || 3)), void actions.refreshBoard(), close()) })),
   );
   const close = modal('Settings', body);
 }

@@ -1,6 +1,5 @@
 import type { MainEvent, TabInfo } from '../shared/api';
 import { doneLabel } from '../core/flow';
-import { wipCount } from '../core/lanes';
 import { actions } from './actions';
 import { folderPicker, newSpecDialog, openDialog, settingsDialog } from './dialogs';
 import { $, api, h } from './dom';
@@ -8,16 +7,19 @@ import { allSessions, entries, selectedItem, sessionsOf, type SessionEntry } fro
 import { closeSessionEntry, docsChanged, expand, markCurrent, renderExplorer } from './explorer';
 import { palette } from './palette';
 import { CHANGES, Pane } from './pane';
+import { fillIcons, icon } from './icons';
 import { initReminders } from './reminders';
 import { cardOf, itemOfTab, noteFocus, sessionOfTab, state } from './state';
 import { createTerm, disposeTerm, refitAll, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
+import { chatEvent, chatText, composer, createChat, disposeChat, focusChat, isChat } from './chat';
 import { confirmBox, toast } from './ui';
 import { initUsage, setLimits } from './usage';
 
 /**
- * IDE-1: one window like Rider. Left the explorer (specs and sessions by what they need from
- * me), in the middle the selected spec: the glance, its artifacts as tabs and its sessions in a
- * tool window below. A session without a spec gets the whole middle as its terminal.
+ * IDE-1, CHAT-2: left the explorer (specs and sessions by what they need from me). In the middle
+ * the selected spec's glance, then its conversation (a chat, or a terminal) and, on the right, the
+ * review panel: its artifacts and its changes as tabs, as t3code shows the diff next to the chat.
+ * A session without a spec gets the whole middle.
  */
 
 const center = $('center');
@@ -35,7 +37,26 @@ function addTab(info: TabInfo): void {
   if (state.tabs.has(info.tab)) return;
   state.tabs.set(info.tab, { info, kind: info.kind, exited: false });
   state.order.push(info.tab);
-  createTerm(info.tab, termsHost);
+  if (info.ui === 'chat')
+    createChat(
+      info.tab,
+      termsHost,
+      () => {
+        const item = itemOfTab(info.tab);
+        if (item) actions.openArtifact(item, CHANGES);
+      },
+      () => void toTerminal(info.tab),
+    );
+  else createTerm(info.tab, termsHost);
+}
+
+/** CHAT-1: the same session, on in a terminal. */
+async function toTerminal(tab: string): Promise<void> {
+  const ok = await confirmBox('Continue in a terminal?', 'The chat closes and the same session resumes in a terminal, with its history.', 'Open terminal');
+  if (!ok) return;
+  const info = await api.chatToTerminal(tab);
+  removeTab(tab);
+  await opened(info);
 }
 
 function removeTab(id: string): void {
@@ -44,6 +65,7 @@ function removeTab(id: string): void {
   state.order.splice(i, 1);
   state.tabs.delete(id);
   disposeTerm(id);
+  disposeChat(id);
   if (state.view === id) state.view = null;
   for (const [k, v] of state.lastTab) if (v === id) state.lastTab.delete(k);
   if (state.sel?.kind === 'loose' && state.sel.key === id) state.sel = null;
@@ -53,7 +75,9 @@ function removeTab(id: string): void {
 /** Shows one terminal (or none) in the tool window. */
 function showView(tab: string | null): void {
   state.view = tab;
-  showTerm(tab ?? '');
+  showTerm(tab && !isChat(tab) ? tab : '');
+  for (const el of termsHost.querySelectorAll<HTMLElement>('.chat')) el.classList.toggle('hidden', el.dataset.tab !== tab);
+  if (tab && isChat(tab)) requestAnimationFrame(() => focusChat(tab));
   if (tab) {
     const s = sessionOfTab(tab);
     if (s) noteFocus(s.session.id);
@@ -146,8 +170,42 @@ function toolOpen(open: boolean): void {
   toolMin = !open;
   localStorage.setItem('marrow.toolMin', toolMin ? '1' : '0');
 }
-const savedH = Number(localStorage.getItem('marrow.toolH'));
-if (savedH > 80) center.style.setProperty('--tool-h', `${savedH}px`);
+let reviewOpen = localStorage.getItem('marrow.reviewOpen') !== '0';
+function toggleReview(open = !reviewOpen): void {
+  reviewOpen = open;
+  localStorage.setItem('marrow.reviewOpen', open ? '1' : '0');
+  if (open && toolMin) toolOpen(true);
+  render();
+  requestAnimationFrame(refitAll);
+}
+const savedR = Number(localStorage.getItem('marrow.reviewW'));
+if (savedR > 200) center.style.setProperty('--review-w', `${savedR}px`);
+// The review panel's left edge drags its width (t3code's right panel).
+const reviewGrip = h('div.review-grip', { title: 'Drag to resize · double-click to reset' });
+$('pane-host').append(reviewGrip);
+reviewGrip.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  document.body.classList.add('resizing');
+  const move = (ev: MouseEvent) => {
+    const r = center.getBoundingClientRect();
+    const w = Math.min(Math.max(r.right - ev.clientX, 280), r.width - 320);
+    center.style.setProperty('--review-w', `${w}px`);
+    localStorage.setItem('marrow.reviewW', String(Math.round(w)));
+  };
+  const up = () => {
+    document.body.classList.remove('resizing');
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    refitAll();
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
+reviewGrip.addEventListener('dblclick', () => {
+  center.style.removeProperty('--review-w');
+  localStorage.removeItem('marrow.reviewW');
+  refitAll();
+});
 
 function renderToolhead(): void {
   const it = selectedItem();
@@ -156,39 +214,57 @@ function renderToolhead(): void {
     return;
   }
   const list = sessionsOf(it.id);
-  const grip = h('div.tool-grip', { title: 'Drag to resize' });
-  grip.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    const move = (ev: MouseEvent) => {
-      const r = center.getBoundingClientRect();
-      const hgt = Math.min(Math.max(r.bottom - ev.clientY - 30, 90), r.height - 160);
-      center.style.setProperty('--tool-h', `${hgt}px`);
-      localStorage.setItem('marrow.toolH', String(Math.round(hgt)));
-      refitAll();
-    };
-    const up = () => {
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
-      refitAll();
-    };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
-  });
   toolhead.replaceChildren(
-    grip,
-    h('span.tool-title', { text: `Sessions · ${it.key}` }),
+    h('span.tool-title', {}, icon('chat', 13), `Sessions`),
     ...list.map((s) =>
       h(
         'div.stab',
         { class: s.tab && s.tab === state.view ? 'active' : '', 'data-session': s.key, title: `${s.name}\n${s.cwd}`, onclick: () => void showSession(s), onauxclick: (e: MouseEvent) => e.button === 1 && void closeSessionEntry(s) },
         h('span.dot', { class: `s-${s.status}` }),
+        s.tab && !isChat(s.tab) ? icon(s.kind === 'shell' ? 'terminal' : 'terminal', 12) : null,
         h('span.stab-name', { text: s.name }),
-        s.tab ? h('button.stab-x', { text: '×', title: 'Close session', onclick: (e: MouseEvent) => (e.stopPropagation(), void closeSessionEntry(s)) }) : h('span.tag', { text: 'outside' }),
+        s.tab ? h('button.stab-x', { title: 'Close session', 'aria-label': 'Close session', onclick: (e: MouseEvent) => (e.stopPropagation(), void closeSessionEntry(s)) }, icon('x', 12)) : h('span.tag', { text: 'outside' }),
       ),
     ),
-    h('button.stab-add', { text: '+', title: `New Claude session for ${it.key} (Ctrl+T)`, onclick: () => void newSession(it.id) }),
+    h('button.stab-add', { 'aria-label': 'New session', title: `New Claude session for ${it.key} (Ctrl+T)`, onclick: () => void newSession(it.id) }, icon('plus', 14)),
     h('span.spacer'),
-    h('button.tool-toggle', { text: toolMin ? '▴ show' : '▾ hide', title: 'Show or hide the sessions (Ctrl+J)', onclick: () => (toolOpen(toolMin), render(), requestAnimationFrame(refitAll)) }),
+    h('button.tool-toggle', { title: 'Show or hide the conversation (Ctrl+J)', onclick: () => (toolOpen(toolMin), toolMin && !reviewOpen ? toggleReview(true) : render(), requestAnimationFrame(refitAll)) }, toolMin ? 'show' : 'hide'),
+  );
+}
+
+// ---------- a spec without a session: its first prompt (t3code's draft) ----------
+
+let draftFor = '';
+function renderDraft(it: NonNullable<ReturnType<typeof selectedItem>>): void {
+  const host = termsHost.querySelector<HTMLElement>('.draft');
+  if (draftFor === it.id && host) return;
+  host?.remove();
+  draftFor = it.id;
+  const start = async (prompt: string) => {
+    draftFor = '';
+    await opened(await api.openClaude({ cwd: it.folder, item: it.id, prompt }));
+  };
+  const c = composer({ placeholder: `What should Claude do for ${it.key}? / for a command or skill…`, commands: ['spec', 'build', 'continue', 'handoff', 'review', 'debrief', 'validate', 'testplan', 'reproduce', 'open-pr'], onSend: (t) => void start(t) });
+  const n = it.next;
+  const sugg = [
+    n && (n.kind === 'skill' || n.kind === 'prompt') ? { label: n.kind === 'skill' ? n.command : 'Start the work', text: n.command } : null,
+    it.hasHandoff ? { label: `/continue ${it.key}`, text: `/continue ${it.key}` } : null,
+  ].filter((x): x is { label: string; text: string } => !!x);
+  termsHost.append(
+    h(
+      'div.draft',
+      {},
+      h(
+        'div.chat-lane.draft-box',
+        {},
+        h('div.draft-hero', {}, h('span.key', { text: it.key }), h('h2', { text: it.title })),
+        h('p.muted', { text: 'Nothing runs yet. Write the first prompt, or pick the next step.' }),
+        sugg.length
+          ? h('div.draft-sugg', {}, ...sugg.map((x) => h('button.chip-btn', { title: x.text, onclick: () => ((c.input.value = x.text), c.input.dispatchEvent(new Event('input')), c.focus()) }, icon('play', 10), x.label)))
+          : null,
+        c.el,
+      ),
+    ),
   );
 }
 
@@ -216,9 +292,9 @@ function renderLoose(s: SessionEntry): void {
       h(
         'div.ov-now-head',
         {},
-        h('span.loose-ic', { text: s.kind === 'shell' ? '$' : '❯' }),
+        h('span.loose-ic', {}, icon(s.kind === 'shell' ? 'terminal' : 'chat', 16)),
         h('strong.ov-headline', { text: word }),
-        h('span.muted.small', { text: `${s.kind === 'shell' ? 'shell' : 'session'} without a spec · ${s.cwd}` }),
+        h('span.muted.small', { text: `${s.kind === 'shell' ? 'shell' : 'session'} without a spec`, title: s.cwd }),
         h('span.spacer'),
         h(
           'span.next-actions',
@@ -237,16 +313,21 @@ function renderWelcome(): void {
     h(
       'div.welcome-box',
       {},
-      h('h2', { text: 'Pick a spec or a session on the left.' }),
+      h('img.welcome-mark', { src: 'logo.svg', alt: '' }),
+      h('h2', { text: 'Pick a spec or a session on the left' }),
       h('p.muted', { text: 'Input holds what asks you something or waits for you. Working and parked stay on the quiet line below it.' }),
       h(
         'div.empty-actions',
         {},
-        h('button.primary', { text: '+ New spec', onclick: () => newSpecDialog() }),
-        h('button', { text: 'Open…', onclick: () => void openDialog() }),
-        h('button', { text: '❯ Session', onclick: () => folderPicker('claude') }),
+        h('button.primary', { onclick: () => newSpecDialog() }, icon('pen', 14), 'New spec'),
+        h('button', { onclick: () => void openDialog() }, icon('folder', 14), 'Open…'),
+        h('button', { onclick: () => folderPicker('claude') }, icon('chat', 14), 'Session'),
       ),
-      h('p.muted.small', { text: 'Ctrl+K searches everything · Ctrl+Shift+N new spec · Ctrl+T new session · Ctrl+J sessions · Ctrl+Tab through Input' }),
+      h(
+        'dl.welcome-keys',
+        {},
+        ...([['Search everything', 'Ctrl K'], ['New spec', 'Ctrl Shift N'], ['New session', 'Ctrl T'], ['Show or hide sessions', 'Ctrl J'], ['Show or hide the sidebar', 'Ctrl B'], ['Next in Input', 'Ctrl Tab']] as const).flatMap(([what, key]) => [h('dt', { text: what }), h('dd', {}, h('kbd', { text: key }))]),
+      ),
     ),
   );
 }
@@ -255,43 +336,20 @@ function renderWelcome(): void {
 
 const looseSel = () => (state.sel?.kind === 'loose' ? allSessions().find((s) => s.key === (state.sel as { key: string }).key) : undefined);
 
+/** t3code's breadcrumb: the folder, muted, then a slash, then what is open. The full path is the tooltip. */
+const crumbFolder = (path: string) => [h('span.crumb-folder', { text: path.split(/[\\/]/).filter(Boolean).pop() ?? path, title: path }), h('span.crumb-sep', { text: '/' })];
+
 function renderCrumb(): void {
   const it = selectedItem();
   const loose = looseSel();
   $('crumb').replaceChildren(
     ...(it
-      ? [h('span.key', { text: it.key }), h('span.crumb-title', { text: it.title }), h('span.crumb-path', { text: it.worktree ?? it.repo })]
+      ? [...crumbFolder(it.worktree ?? it.repo), h('span.key', { text: it.key }), h('span.crumb-title', { text: it.title }), it.branch ? h('span.crumb-branch', { title: `${it.folder}${it.worktree ? '\nown worktree' : ''}` }, icon('branch', 12), it.branch) : null]
       : loose
-        ? [h('span.key.loose', { text: loose.kind === 'shell' ? '$' : '❯' }), h('span.crumb-title', { text: loose.name }), h('span.crumb-path', { text: loose.cwd })]
-        : []),
+        ? [...crumbFolder(loose.cwd), h('span.key.loose', {}, icon(loose.kind === 'shell' ? 'terminal' : 'chat', 13)), h('span.crumb-title', { text: loose.name })]
+        : []
+    ).filter((x): x is HTMLElement => x !== null),
   );
-}
-
-function renderStatus(): void {
-  const all = entries();
-  const asks = all.filter((e) => e.state === 'asks').length;
-  const working = all.filter((e) => e.state === 'working').length;
-  const wip = wipCount(all);
-  const it = selectedItem();
-  $('status').replaceChildren(h('div.status-body', {},
-    h(
-      'button.st-item',
-      {
-        title: 'Show the first one that asks',
-        onclick: () => {
-          const e = all.find((x) => x.state === 'asks');
-          if (e) select(e.kind === 'item' ? { kind: 'item', id: e.id } : { kind: 'loose', key: e.id });
-        },
-      },
-      h('span.dot.e-asks'),
-      `${asks} asks`,
-    ),
-    h('span.st-item', {}, h('span.dot.e-working'), `${working} working`),
-    h('span.st-item', { class: wip > state.wipLimit ? 'over' : '', title: 'Work in progress against your limit (settings)', text: `WIP ${wip}/${state.wipLimit}` }),
-    h('span.spacer'),
-    it ? h('span.st-item', { text: `${it.branch || ''}${it.worktree ? ' · own worktree' : ''}` }) : null,
-    it ? h('span.st-item.path', { text: it.folder }) : null,
-  ));
 }
 
 function render(): void {
@@ -299,7 +357,14 @@ function render(): void {
   if (state.sel?.kind === 'loose' && !looseSel()) state.sel = null;
   const it = selectedItem();
   const loose = looseSel();
-  center.className = `center ${it ? 'mode-item' : loose ? 'mode-loose' : 'mode-empty'}${toolMin ? ' tool-min' : ''}${it && state.view === null ? ' no-term' : ''}`;
+  center.className = `center ${it ? 'mode-item' : loose ? 'mode-loose' : 'mode-empty'}${toolMin ? ' tool-min' : ''}${reviewOpen ? '' : ' no-review'}${it && state.view === null ? ' no-term' : ''}`;
+  const noSession = !!it && state.view === null && sessionsOf(it.id).length === 0;
+  center.classList.toggle('drafting', noSession);
+  if (noSession) renderDraft(it!);
+  else {
+    termsHost.querySelector('.draft')?.remove();
+    draftFor = '';
+  }
   if (loose) renderLoose(loose);
   if (!it && !loose) {
     glance.replaceChildren();
@@ -308,7 +373,7 @@ function render(): void {
   if (it && state.view === null) {
     const ss = sessionsOf(it.id);
     termsHost.dataset.empty = !ss.length
-      ? `No session for ${it.key}. + starts one; nothing starts on its own.`
+      ? ''
       : ss.every((s) => !s.tab)
         ? `${ss.length === 1 ? `“${ss[0].name}” runs` : `${ss.length} sessions run`} outside Marrow, in another window. Click it above to resume it here.`
         : 'Pick a session above.';
@@ -316,8 +381,47 @@ function render(): void {
   renderToolhead();
   renderExplorer();
   renderCrumb();
-  renderStatus();
 }
+
+// ---------- sidebar width and collapse (t3code) ----------
+
+const ide = document.querySelector<HTMLElement>('.ide')!;
+const EX_DEFAULT = 300;
+const exWidth = (w: number) => Math.min(Math.max(Math.round(w), 220), 520);
+const savedW = Number(localStorage.getItem('marrow.explorerW'));
+if (savedW) ide.style.setProperty('--explorer-w', `${exWidth(savedW)}px`);
+if (localStorage.getItem('marrow.explorerHidden') === '1') ide.classList.add('ex-hidden');
+const rail = h('div.ex-rail', { title: 'Drag to resize · double-click to reset' });
+$('explorer').append(rail);
+rail.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  document.body.classList.add('resizing');
+  const move = (ev: MouseEvent) => {
+    const w = exWidth(ev.clientX);
+    ide.style.setProperty('--explorer-w', `${w}px`);
+    localStorage.setItem('marrow.explorerW', String(w));
+  };
+  const up = () => {
+    document.body.classList.remove('resizing');
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    refitAll();
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
+rail.addEventListener('dblclick', () => {
+  ide.style.setProperty('--explorer-w', `${EX_DEFAULT}px`);
+  localStorage.removeItem('marrow.explorerW');
+  refitAll();
+});
+function toggleExplorer(): void {
+  const hidden = ide.classList.toggle('ex-hidden');
+  localStorage.setItem('marrow.explorerHidden', hidden ? '1' : '0');
+  requestAnimationFrame(refitAll);
+}
+$('toggle-explorer').addEventListener('click', toggleExplorer);
+$('toggle-review').addEventListener('click', () => toggleReview());
 
 // ---------- top bar and keys ----------
 
@@ -340,8 +444,11 @@ window.addEventListener('keydown', (e) => {
     else folderPicker('claude');
   } else if (k === 't' && e.shiftKey) folderPicker('shell');
   else if (k === 'n' && e.shiftKey) newSpecDialog();
+  else if (k === 'b' && !inTerm) toggleExplorer();
+  else if (k === 'd' && !inTerm) toggleReview();
   else if (k === 'j') {
     toolOpen(toolMin);
+    if (toolMin && !reviewOpen) reviewOpen = true;
     render();
     requestAnimationFrame(refitAll);
   } else if (k === 'w' && state.view) {
@@ -370,6 +477,9 @@ api.on((e: MainEvent) => {
     }
     case 'pty-data':
       writeTerm(e.tab, e.data);
+      break;
+    case 'chat':
+      chatEvent(e.tab, e.ev, e.n);
       break;
     case 'pty-exit': {
       const t = state.tabs.get(e.tab);
@@ -435,6 +545,7 @@ api.on((e: MainEvent) => {
   }
 });
 
+fillIcons();
 initReminders(() => renderExplorer());
 void initUsage();
 
@@ -449,4 +560,4 @@ void (async () => {
 })();
 
 // For the e2e tests: a read-only window into the UI state.
-(window as unknown as { __cockpit: unknown }).__cockpit = { state, termText, termSize, termOptions, pane };
+(window as unknown as { __cockpit: unknown }).__cockpit = { state, termText: (t: string) => (isChat(t) ? chatText(t) : termText(t)), termSize, termOptions, pane };

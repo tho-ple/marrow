@@ -9,6 +9,7 @@ import { resolveLink } from '../core/links';
 import type { WhyAnswer } from '../core/why';
 import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
+import { icon } from './icons';
 import { ownWorktree, phaseDone } from './itemActions';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
@@ -270,18 +271,19 @@ export class Pane {
             onauxclick: (e: MouseEvent) => e.button === 1 && void this.closeArtifact(key),
             onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && void this.openArtifact(key),
           },
+          icon(key === OVERVIEW ? 'overview' : key === CHANGES ? 'changes' : /spec\.md$/i.test(key) || key.startsWith('specs/') ? 'spec' : 'file', 13),
           h('span.doctab-label', { text: label(key) }),
           changed ? h('span.chg', { text: '●', title: 'changed since you last read it' }) : null,
           key === OVERVIEW
             ? null
             : h('button.doctab-x', {
-                text: '×',
                 title: 'Close',
+                'aria-label': 'Close',
                 onclick: (e: MouseEvent) => {
                   e.stopPropagation();
                   void this.closeArtifact(key);
                 },
-              }),
+              }, icon('x', 12)),
         );
       }),
     );
@@ -505,8 +507,9 @@ export class Pane {
       {},
       o.strip.map((st, i) => {
         const inner = [
-          h('span.ov-mark', { text: mark[st.state] }),
-          h('span.ov-chip-label', { text: st.run ? `▶ ${st.label}` : st.label }),
+          st.state === 'done' ? h('span.ov-mark', {}, icon('check', 12)) : h('span.ov-mark', { text: mark[st.state] }),
+          st.run ? icon('play', 10) : null,
+          h('span.ov-chip-label', { text: st.label }),
           st.note ? h('span.ov-chip-note', { text: st.note }) : null,
           st.changed ? h('span.chg', { text: '●', title: 'changed since you last read it' }) : null,
         ];

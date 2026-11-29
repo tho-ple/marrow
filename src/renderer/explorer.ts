@@ -6,6 +6,7 @@ import { $, api, h, relTime } from './dom';
 import { entries, sessionsOf, whyWord, type Entry, type SessionEntry } from './entries';
 import { archiveCard, ownWorktree, phaseDone, resumeParked } from './itemActions';
 import { CHANGES } from './pane';
+import { age, icon, type IconName } from './icons';
 import { bell, evaluate } from './reminders';
 import { state } from './state';
 import { confirmBox, toast } from './ui';
@@ -73,7 +74,7 @@ export function renderExplorer(): void {
     h(
       'button.quiet',
       { class: `${quietOpen ? 'open' : ''} ${over ? 'over' : ''}`, title: 'Working and parked stay out of the way until you open them', onclick: () => ((quietOpen = !quietOpen), localStorage.setItem('marrow.quiet', quietOpen ? '1' : '0'), renderExplorer()) },
-      h('span.tw', { text: quietOpen ? '▾' : '▸' }),
+      h('span.tw', { class: quietOpen ? 'down' : '' }, icon('chevron', 12)),
       h('span.dot.s-working'),
       h('span', { text: `${working.length} working` }),
       h('span.dot.s-parked'),
@@ -145,7 +146,7 @@ function itemNode(e: Entry): HTMLElement {
       },
     },
     h('button.tw', {
-      text: open ? '▾' : '▸',
+      class: open ? 'down' : '',
       title: open ? 'Fold' : 'Unfold',
       onclick: (ev: MouseEvent) => {
         ev.stopPropagation();
@@ -154,23 +155,24 @@ function itemNode(e: Entry): HTMLElement {
         saveExpanded();
         renderExplorer();
       },
-    }),
+    }, icon('chevron', 12)),
     h('span.dot', { class: `e-${e.state}` }),
     h('span.key', { text: item.key }),
     h('span.lbl', { text: item.title }),
     why ? h('span.why', { class: `w-${why.replace(' ', '-')}`, text: why }) : null,
+    why ? null : h('span.age', { text: age(item.updatedAt), title: `Last change ${relTime(item.updatedAt)}` }),
     bell({ id: `item:${item.id}`, label: item.key, state: e.state }),
-    h('button.more', { text: '⋯', title: 'More: details, own worktree, done, archive', onclick: (ev: MouseEvent) => (ev.stopPropagation(), itemMenu(ev.currentTarget as HTMLElement, item)) }),
+    h('button.more', { 'aria-label': 'More', title: 'More: details, own worktree, done, archive', onclick: (ev: MouseEvent) => (ev.stopPropagation(), itemMenu(ev.currentTarget as HTMLElement, item)) }, icon('more', 14)),
   );
   if (!open) return h('div.branch', {}, head);
   const list = docs.get(item.id);
   if (!list) void loadDocs(item.id);
   const cur = (key: string) => current.item === item.id && current.key === key;
-  const art = (key: string, ic: string, name: string, changed = false, title = name) =>
+  const art = (key: string, ic: IconName, name: string, changed = false, title = name) =>
     h(
       'div.node.leaf',
       { class: cur(key) ? 'sel' : '', 'data-art': key, tabindex: 0, title, onclick: () => actions.openArtifact(item.id, key), onkeydown: (ev: KeyboardEvent) => ev.key === 'Enter' && actions.openArtifact(item.id, key) },
-      h('span.ic', { text: ic }),
+      h('span.ic', {}, icon(ic, 14)),
       h('span.lbl', { text: name }),
       changed ? h('span.nmeta.new', { text: 'new', title: 'changed since you last read it' }) : null,
     );
@@ -186,17 +188,17 @@ function itemNode(e: Entry): HTMLElement {
       h(
         'div.kids',
         {},
-        art(OVERVIEW, '◎', 'overview', false, 'Where it stands: what it is, checks, hand-off, workflow, log'),
-        ...(list ?? []).map((d) => art(d.rel, d.rel.startsWith('specs/') ? '§' : /spec\.md$/i.test(d.rel) ? '§' : '¶', d.rel.startsWith('specs/') ? d.rel.split('/').slice(2).join('/').replace(/\.md$/i, '') : d.name, d.changed, d.rel)),
+        art(OVERVIEW, 'overview', 'overview', false, 'Where it stands: what it is, checks, hand-off, workflow, log'),
+        ...(list ?? []).map((d) => art(d.rel, d.rel.startsWith('specs/') || /spec\.md$/i.test(d.rel) ? 'spec' : 'file', d.rel.startsWith('specs/') ? d.rel.split('/').slice(2).join('/').replace(/\.md$/i, '') : d.name, d.changed, d.rel)),
         list === undefined ? h('div.node.leaf.muted', { text: '…' }) : null,
-        art(CHANGES, '±', 'changes', false, 'What the agent changed in the code, with what the docs say about each file'),
+        art(CHANGES, 'changes', 'changes', false, 'What the agent changed in the code, with what the docs say about each file'),
       ),
       h('div.sub', {}, h('div.node.group', { text: 'Sessions' })),
       h(
         'div.kids',
         {},
         ...sessions.map((s) => sessionLeaf(item, s)),
-        h('div.node.leaf.add', { tabindex: 0, title: `New Claude session in ${item.folder}, part of ${item.key}`, onclick: () => actions.newSession(item.id) }, h('span.ic', { text: '+' }), h('span.lbl', { text: 'new session' })),
+        h('div.node.leaf.add', { tabindex: 0, title: `New Claude session in ${item.folder}, part of ${item.key}`, onclick: () => actions.newSession(item.id) }, h('span.ic', {}, icon('plus', 14)), h('span.lbl', { text: 'New session' })),
       ),
     ),
   );
@@ -234,7 +236,7 @@ function looseNode(s: SessionEntry, e: Entry): HTMLElement {
         onclick: () => actions.select({ kind: 'loose', key: s.key }), onkeydown: (ev: KeyboardEvent) => ev.key === 'Enter' && actions.select({ kind: 'loose', key: s.key }) },
       h('span.tw'),
       h('span.dot', { class: `s-${s.status}` }),
-      h('span.ic', { text: s.kind === 'shell' ? '$' : '❯' }),
+      h('span.ic', {}, icon(s.kind === 'shell' ? 'terminal' : 'chat', 14)),
       h('span.lbl', { text: s.name }),
       h('span.tag.kind', { text: s.kind === 'shell' ? 'shell' : 'session' }),
       why ? h('span.why', { class: `w-${why}`, text: why }) : null,

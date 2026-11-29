@@ -76,7 +76,7 @@ test('the overview shows where the work item is, and code in docs and the diff o
   // debrief and testplan are written in the same instant: either order is oldest first.
   await expect(page.locator('.ov-strip .chip')).toHaveCount(6);
   const chips = await page.locator('.ov-strip .chip').allTextContents();
-  expect([chips[0], [...chips.slice(1, 3)].sort(), ...chips.slice(3)]).toEqual(['✓specapproved●', ['✓debrief●', '✓testplan●'], '○▶ validate', '○▶ review', '○▶ open PR']);
+  expect([chips[0], [...chips.slice(1, 3)].sort(), ...chips.slice(3)]).toEqual(['specapproved●', ['debrief●', 'testplan●'], '○validate', '○review', '○open PR']);
   // VIEW-2: one timeline, newest first, no grouping by phase.
   await expect(page.locator('.ov-phase')).toHaveCount(0);
   await expect(page.locator('.ov-timeline li .ov-text')).toHaveText(['phase build → work, track dropped', 'built, waiting for my manual checks', 'passed', 'intake']);
@@ -209,7 +209,7 @@ test('opening a work item shows where it stands and starts nothing; my checks an
   await openSpec(page, 'K-7');
   await expect(page.locator('.doctab.k-overview.active')).toBeVisible();
   await expect(page.locator('.center')).toHaveClass(/no-term/);
-  await expect(page.locator('.ov-strip .chip .ov-chip-label')).toHaveText(['spec', 'design', 'tasks', '▶ validate', '▶ review', '▶ open PR']);
+  await expect(page.locator('.ov-strip .chip .ov-chip-label')).toHaveText(['spec', 'design', 'tasks', 'validate', 'review', 'open PR']);
   await page.waitForTimeout(500);
   expect(c.prompts()).toEqual([]);
 
@@ -219,7 +219,7 @@ test('opening a work item shows where it stands and starts nothing; my checks an
   await expect(page.locator('.ov-strip .k-checks')).toHaveText('○checks0/1');
   expect(readFileSync(path.join(dir, 'verify.md'), 'utf8')).toContain('- [ ] export opens in Excel');
   await page.locator('.ov-checklist input[type=checkbox]').check();
-  await expect(page.locator('.ov-strip .k-checks')).toHaveText('✓checks1/1');
+  await expect(page.locator('.ov-strip .k-checks')).toHaveText('checks1/1');
   expect(readFileSync(path.join(dir, 'verify.md'), 'utf8')).toContain('- [x] export opens in Excel');
   // verify.md is mine: writing it doesn't count as a doc to review.
   await expect(page.locator('.ov-strip .chip.changed')).toHaveCount(3);

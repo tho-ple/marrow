@@ -85,7 +85,7 @@ test('surfaces, tabs and buttons follow the kit and nothing is blue (COLOR-1..3,
   expect([primary.background, primary.color, primary.radius]).toEqual([TERRACOTTA, BONE, '4px']);
   const secondary = await style(page, '.modal .actions button:not(.primary)');
   expect([secondary.background, secondary.border, secondary.radius]).toEqual([ELEVATED, `1px ${BURGUNDY}`, '4px']);
-  expect((await style(page, '.modal')).radius).toBe('6px');
+  expect((await style(page, '.modal')).radius).toBe('12px');
   expect(await blues(page)).toEqual([]);
   await page.screenshot({ path: test.info().outputPath('dialog.png') });
 });
@@ -135,7 +135,7 @@ test('pane headers and spec body type, and the focus edge moves between panes (T
   await expect(page.locator('.pane-content')).toContainText('The app is called Marrow');
   await expect(page.locator('.stab')).toHaveCount(1);
   const head = await style(page, '.tool-title');
-  expect([head.size, head.weight, head.transform, head.spacing, head.color]).toEqual(['12px', '600', 'uppercase', '0.72px', MUTED]);
+  expect([head.size, head.weight, head.transform, head.spacing, head.color]).toEqual(['12px', '600', 'none', 'normal', MUTED]);
   const body = await style(page, '.pane-content');
   expect([body.size, body.lineHeight, body.color]).toEqual(['14px', '22.4px', BONE]);
 

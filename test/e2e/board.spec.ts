@@ -107,6 +107,7 @@ test('a spec in any step can be parked in one confirm, and resumed', async () =>
   const { page } = c;
   const task = () => readFileSync(path.join(c.projects, 'shop', '.work', 'K-3', 'task.md'), 'utf8');
   await card(page, 'K-3').hover();
+  await card(page, 'K-3').hover();
   await card(page, 'K-3').locator('.more').click();
   await page.click('.menu-pop button:has-text("Park")');
   // One confirm, then it moves to Parked on the quiet line.
@@ -127,6 +128,7 @@ test('a spec in any step can be parked in one confirm, and resumed', async () =>
 test('dismissing the park confirm keeps the spec', async () => {
   c = await launch({ items: [{ key: 'K-4', repo: 'shop', phase: 'spec' }] });
   const { page } = c;
+  await card(page, 'K-4').hover();
   await card(page, 'K-4').hover();
   await card(page, 'K-4').locator('.more').click();
   await page.click('.menu-pop button:has-text("Park")');

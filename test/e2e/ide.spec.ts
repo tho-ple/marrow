@@ -67,7 +67,7 @@ test('the explorer is the board: Input, the quiet line, a spec with its artifact
   await page.keyboard.press('Enter');
   await expect(spec(page, 'SHOP-2').locator('.why')).toHaveText('asks');
   await expect(page.locator('.tree-body > .branch').first().locator('.node.spec')).toHaveAttribute('data-key', 'SHOP-2');
-  await expect(page.locator('.status')).toContainText('1 asks');
+  await expect(lane(page)).toHaveText('2');
   await shot(page, '03-session-asks');
 
   // A session without a spec is a row of its own and gets the whole middle.
@@ -119,6 +119,7 @@ test('search everywhere opens a spec’s doc; the bell sets a reminder; usage is
   await expect(page.locator('.doctab.active')).toHaveText(/notes/);
   await expect(page.locator('.pane-content .markdown')).toContainText('CSV first');
 
+  await spec(page, 'K-1').hover();
   await spec(page, 'K-1').hover();
   await spec(page, 'K-1').locator('.bell').click();
   await expect(page.locator('.bell-pop')).toBeVisible();

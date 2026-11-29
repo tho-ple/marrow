@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import * as pty from 'node-pty';
+import { quietEnv } from '../core/privacy';
 
 export interface Pty {
   tab: string;
@@ -66,7 +67,8 @@ export function spawnPty(o: {
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('ELECTRON_')) env[k] = v;
   Object.assign(env, o.env, { COCKPIT_TAB: tab, TERM_PROGRAM: 'cockpit' });
   const cwd = existsSync(o.cwd) ? o.cwd : process.env.USERPROFILE ?? process.cwd();
-  const proc = pty.spawn(o.file, o.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd, env, useConpty: true });
+  // PRIV-1: a Claude terminal gets the same opt-outs as a chat; a shell stays as I set it up.
+  const proc = pty.spawn(o.file, o.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd, env: o.kind === 'claude' ? quietEnv(env) : env, useConpty: true });
   const p: Pty = { tab, kind: o.kind, cwd, item: o.item, title: o.title, proc, alive: true, pending: null };
   proc.onData(o.onData);
   proc.onExit(({ exitCode }) => {
