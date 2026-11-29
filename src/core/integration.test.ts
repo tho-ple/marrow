@@ -676,6 +676,35 @@ describe('live diff', () => {
     expect((await pendingChanges(repo)).files).toEqual([]);
   });
 
+  it('commits a deletion that is already staged (git rm), alone or with other changes', async () => {
+    const repo = tmp('git-commit-staged-rm');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, '.gitignore'), '.work/\n');
+    for (const f of ['gone.txt', 'gone2.txt', 'kept.txt']) writeFileSync(path.join(repo, f), `${f}\n`);
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    mkdirSync(path.join(repo, '.work', 'K-1'), { recursive: true });
+    writeFileSync(path.join(repo, '.work', 'K-1', 'task.md'), 'x\n');
+
+    await git(repo, 'rm', '-q', 'gone.txt');
+    writeFileSync(path.join(repo, 'kept.txt'), 'changed\n');
+    writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+    expect((await pendingChanges(repo)).files.sort()).toEqual(['gone.txt', 'kept.txt', 'new.txt']);
+    expect(await commitAll(repo, 'Drop gone, change kept')).toMatchObject({ ok: true });
+    expect((await pendingChanges(repo)).files).toEqual([]);
+    const names = await new Promise<string>((res) => execFile('git', ['show', '--name-status', '--format=', 'HEAD'], { cwd: repo }, (_e, out) => res(String(out))));
+    expect(names.trim().split(/\r?\n/).sort()).toEqual(['A\tnew.txt', 'D\tgone.txt', 'M\tkept.txt']);
+
+    // Only a staged deletion: nothing to add, and the commit still holds just that.
+    await git(repo, 'rm', '-q', 'gone2.txt');
+    expect(await commitAll(repo, 'Drop gone2')).toMatchObject({ ok: true });
+    const only = await new Promise<string>((res) => execFile('git', ['show', '--name-status', '--format=', 'HEAD'], { cwd: repo }, (_e, out) => res(String(out))));
+    expect(only.trim()).toBe('D\tgone2.txt');
+    expect((await pendingChanges(repo)).files).toEqual([]);
+  });
+
   it('explains a base without commits instead of failing', async () => {
     const repo = tmp('git-empty');
     await git(repo, 'init', '-q', '-b', 'main');

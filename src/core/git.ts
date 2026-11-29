@@ -65,16 +65,7 @@ const NOT_WORK = ':(exclude).work';
  * Its hash tells whether a drafted message still matches the changes.
  */
 export async function pendingChanges(repo: string): Promise<{ files: string[]; stat: string; diff: string }> {
-  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', NOT_WORK]);
-  // -z: "XY path\0", a rename carries its old path as one more \0 field.
-  const files: string[] = [];
-  const parts = status.out.split('\0');
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (p.length < 4) continue;
-    files.push(p.slice(3));
-    if (p[0] === 'R' || p[0] === 'C') i++;
-  }
+  const files = (await statusEntries(repo)).map((e) => e.path);
   const [stat, diff] = await Promise.all([
     git(repo, ['diff', '--no-color', '--no-ext-diff', '--stat', 'HEAD', '--', '.', NOT_WORK]),
     git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', 'HEAD', '--', '.', NOT_WORK]),
@@ -82,15 +73,35 @@ export async function pendingChanges(repo: string): Promise<{ files: string[]; s
   return { files, stat: stat.out, diff: diff.out };
 }
 
+/** Each changed path (not .work/) with its two-letter porcelain status, e.g. "D " or " M". */
+async function statusEntries(repo: string): Promise<{ xy: string; path: string }[]> {
+  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', NOT_WORK]);
+  // -z: "XY path\0", a rename carries its old path as one more \0 field.
+  const out: { xy: string; path: string }[] = [];
+  const parts = status.out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.length < 4) continue;
+    out.push({ xy: p.slice(0, 2), path: p.slice(3) });
+    if (p[0] === 'R' || p[0] === 'C') i++;
+  }
+  return out;
+}
+
 /** Commits everything that isn't committed yet (new files too, .work/ never). */
 export async function commitAll(repo: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }> {
   if (!message.trim()) return { ok: false, error: 'The commit message is empty.' };
   // Exactly the pending files. An exclude pathspec for .work/ makes `git add` fail when .gitignore
   // already ignores it, and the list goes on stdin so its length doesn't matter.
-  const { files } = await pendingChanges(repo);
-  if (files.length === 0) return { ok: false, error: 'Nothing to commit.' };
-  const add = await git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], files.join('\0'));
-  if (!add.ok) return { ok: false, error: add.err.trim() || 'git add failed.' };
+  const entries = await statusEntries(repo);
+  if (entries.length === 0) return { ok: false, error: 'Nothing to commit.' };
+  // A deletion already staged ("D ", e.g. after `git rm`) is in neither the index nor the working
+  // tree, so as a pathspec it matches nothing and git aborts the whole add. It needs no add anyway.
+  const toAdd = entries.filter((e) => e.xy !== 'D ').map((e) => e.path);
+  if (toAdd.length > 0) {
+    const add = await git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], toAdd.join('\0'));
+    if (!add.ok) return { ok: false, error: add.err.trim() || 'git add failed.' };
+  }
   const c = await git(repo, ['commit', '-q', '-F', '-', '--cleanup=strip'], message);
   if (!c.ok) return { ok: false, error: (c.err || c.out).trim() || 'git commit failed.' };
   const h = await git(repo, ['rev-parse', '--short', 'HEAD']);
