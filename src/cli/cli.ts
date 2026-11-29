@@ -5,13 +5,14 @@
  *   node "$APPDATA/cockpit/cockpit-cli.js" <command> <KEY> …
  * Plain Node: fs, path, child_process.
  */
-import { execFile } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkSpec, type CheckResult } from '../core/checks';
 import { normalizePhase } from '../core/flow';
 import { appendLog, logLine, parseTask } from '../core/task';
+import { afterCheck, parseRun, parseWorkflow, RUN_FILE, WF_FILE, type RunEvent, type RunFile, type Workflow } from '../core/workflow';
 
 export interface CliResult {
   code: number;
@@ -23,7 +24,14 @@ const USAGE = `cockpit-cli <command> <KEY> [args]   (run in the repo, or pass --
   context <KEY>              task.md front, files, git state, drift since handoff.md, last log lines
   log <KEY> <text…>          append "YYYY-MM-DD HH:MM · <text>" to the task.md log
   check <KEY> spec           check spec.md: budget, IDs, "Done when:", the acceptance-criteria map.
-                             Exit 1 = problems listed`;
+                             Exit 1 = problems listed
+
+  A workflow run (.work/<KEY>/workflow.md) records each node; Cockpit shows me only these:
+  step <KEY> <id> <text…>    a step is done: one line on what you did
+  verify <KEY> <id> [--evidence "<path or line>"] [--failed]
+                             a check: runs its command here and records exit code and output.
+                             Prints what comes next. Exit 1 = failed
+  gate <KEY> <id>            a gate is reached: end your turn, I continue you`;
 
 function git(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) =>
@@ -91,9 +99,81 @@ export async function runCli(argv: string[], cwd: string, now: () => Date = () =
       return report(checkSpec(spec, (await read(path.join(dir, 'ticket.md'))) ?? ''));
     }
 
+    case 'step':
+    case 'verify':
+    case 'gate':
+      return recordNode(cmd, dir, key, rest, cwd, now);
+
     default:
       return { code: 2, out: `unknown command "${cmd}". ${USAGE}` };
   }
+}
+
+/** Tail of a command's output: enough to see why it failed, small enough for run.json. */
+const tail = (s: string) => {
+  const lines = s.replace(/\r\n/g, '\n').trimEnd().split('\n');
+  return lines.slice(-40).join('\n').slice(-4000);
+};
+
+function shell(command: string, cwd: string): Promise<{ code: number | null; output: string; ms: number }> {
+  const t0 = Date.now();
+  return new Promise((resolve) =>
+    exec(command, { cwd, windowsHide: true, timeout: 20 * 60_000, maxBuffer: 64 * 1024 * 1024 }, (e, out, err) =>
+      resolve({ code: e ? (typeof e.code === 'number' ? e.code : null) : 0, output: tail(`${out}${err ? `\n${err}` : ''}`), ms: Date.now() - t0 }),
+    ),
+  );
+}
+
+async function recordNode(cmd: 'step' | 'verify' | 'gate', dir: string, key: string, rest: string[], cwd: string, now: () => Date): Promise<CliResult> {
+  const args = [...rest];
+  const evidence = flag(args, '--evidence');
+  const failed = args.includes('--failed');
+  const [id, ...words] = args.filter((a) => a !== '--failed');
+  if (!id) return { code: 2, out: `${cmd} needs the node id` };
+  const parsed = parseWorkflow('run', (await read(path.join(dir, WF_FILE))) ?? '');
+  if (!parsed.ok) return { code: 2, out: `no workflow run for ${key}: .work/${key}/${WF_FILE} ${parsed.error}` };
+  const wf: Workflow = parsed.wf;
+  const node = wf.nodes.find((n) => n.id === id);
+  const want = cmd === 'verify' ? 'check' : cmd;
+  if (!node || node.kind !== want) {
+    const ids = wf.nodes.filter((n) => n.kind === want).map((n) => n.id);
+    return { code: 2, out: `"${id}" is no ${want} of "${wf.name}". Its ${want}s: ${ids.join(', ') || 'none'}` };
+  }
+  const runFile = path.join(dir, RUN_FILE);
+  const run: RunFile = parseRun(await read(runFile)) ?? { workflow: wf.id, name: wf.name, started: now().toISOString(), events: [] };
+  const at = now().toISOString();
+  let ev: RunEvent;
+  let say: string;
+  let code = 0;
+  if (cmd === 'step') {
+    ev = { at, node: id, kind: 'step', summary: words.join(' ').trim() || undefined };
+    const next = wf.nodes[wf.nodes.indexOf(node) + 1];
+    say = `recorded · go on${next ? ` with ${next.kind} \`${next.id}\`` : ': that was the last node'}.`;
+  } else if (cmd === 'gate') {
+    ev = { at, node: id, kind: 'gate', halt: 'gate' };
+    say = 'recorded · STOP: end your turn now. I continue you when I have looked.';
+  } else {
+    let ok: boolean;
+    if (node.run) {
+      const command = node.run.replace(/\{KEY\}/g, key);
+      const r = await shell(command, cwd);
+      // The exit code decides; the agent's word doesn't override it.
+      ok = r.code === 0;
+      ev = { at, node: id, kind: 'check', ok, by: 'command', command, code: r.code, output: r.output, ms: r.ms, evidence };
+    } else {
+      if (!evidence) return { code: 2, out: `check ${id} has no command: attach what it asks for with --evidence "<path or one line>"` };
+      ok = !failed;
+      ev = { at, node: id, kind: 'check', ok, by: 'agent', evidence };
+    }
+    const next = afterCheck(wf, run, id, ok);
+    if (next.halt) ev.halt = next.halt;
+    say = `${ok ? 'ok' : 'failed'} · ${id}${ev.code !== undefined ? ` · exit ${ev.code ?? '?'}` : ''} · ${next.say}`;
+    if (!ok) code = 1;
+    if (!ok && ev.output) say += `\n--- output (end) ---\n${ev.output}`;
+  }
+  run.events.push(ev);
+  await writeFile(runFile, JSON.stringify(run, null, 2), 'utf8');
+  return { code, out: say };
 }
 
 async function context(repo: string, dir: string, key: string): Promise<string> {

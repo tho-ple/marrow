@@ -324,7 +324,8 @@ export class Store {
           st.front = { ...st.front, ...front, phase: normalizePhase(front.phase) };
         }
         if (file === 'handoff.md' || file === null) st.hasHandoff = (await this.fs.readdir(dir)).includes('handoff.md');
-        if (file && file.endsWith('.md')) {
+        // run.json: a workflow run recorded a node (COCKPIT-8); the overview shows it.
+        if (file && (file.endsWith('.md') || file === 'run.json')) {
           this.emit({ kind: 'doc', item: id, repo: ref.repo, key: ref.key, rel: `.work/${ref.key}/${file}` });
         }
         this.emit({ kind: 'changed' });

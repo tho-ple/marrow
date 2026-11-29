@@ -12,6 +12,7 @@ import type { Check, Headline, StripStep } from '../core/steps';
 import type { NextStep } from '../core/flow';
 import type { RateLimits } from '../core/limits';
 import type { UsageSummary } from '../core/usage';
+import type { RunSummary, Workflow } from '../core/workflow';
 
 export interface TabInfo {
   tab: string;
@@ -97,6 +98,29 @@ export interface OverviewView extends Overview {
   /** steps.yaml couldn't be read: why. */
   stepsError: string | null;
   stepsFile: string;
+  /** COCKPIT-8: the workflow run of this item, when one was started. */
+  workflow: RunSummary | null;
+  /** The workflows I can run here. */
+  workflows: WorkflowInfo[];
+}
+
+/** A workflow file: the repo's (.work/workflows) or mine (the data folder's, for every repo). */
+export interface WorkflowInfo {
+  id: string;
+  name: string;
+  description: string;
+  autonomy: 'automated' | 'semi';
+  where: 'repo' | 'mine';
+  file: string;
+  /** The file doesn't parse: why. */
+  error: string | null;
+}
+
+export interface WorkflowDoc {
+  info: WorkflowInfo;
+  /** null when the file doesn't parse; `text` then has what is there. */
+  wf: Workflow | null;
+  text: string;
 }
 
 /** A code reference in a doc, as the renderer found it. */
@@ -230,6 +254,17 @@ export interface CockpitApi {
   toggleCheck(item: string, line: number, done: boolean): Promise<void>;
   /** Opens steps.yaml (the repo's, else the data folder's) in the default app. */
   editSteps(item: string): Promise<void>;
+  /** COCKPIT-8: workflows for the item's repo (mine when no item). */
+  workflows(item: string | null): Promise<WorkflowInfo[]>;
+  readWorkflow(item: string | null, id: string): Promise<WorkflowDoc | null>;
+  /** Writes the workflow; `was` is its id before a rename. */
+  saveWorkflow(item: string | null, wf: Workflow, where: 'repo' | 'mine', was: string | null): Promise<{ ok: boolean; error?: string; id?: string }>;
+  /** What the agent would get. */
+  previewWorkflow(item: string | null, wf: Workflow): Promise<string>;
+  /** Starts a run: copies the workflow into the item, a fresh run.json, a new Claude tab. */
+  runWorkflow(item: string, id: string): Promise<TabInfo | null>;
+  /** Lets a halted or stopped run go on: in its live session, else in a new one. */
+  continueWorkflow(item: string): Promise<TabInfo | null>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
   openInEditor(item: string, rel: string, line: number | null): Promise<void>;
   editorName(): Promise<string | null>;

@@ -107,10 +107,11 @@ export function toggleCheck(md: string, line: number, done: boolean): string {
 
 // ---------- the strip ----------
 
-export type StripState = 'done' | 'now' | 'todo' | 'wait';
+export type StripState = 'done' | 'now' | 'todo' | 'wait' | 'failed';
 
 export interface StripStep {
-  kind: 'spec' | 'doc' | 'own' | 'checks';
+  /** step, check, gate: a node of the workflow run (COCKPIT-8). */
+  kind: 'spec' | 'doc' | 'own' | 'checks' | 'step' | 'check' | 'gate';
   id: string;
   label: string;
   state: StripState;
@@ -129,8 +130,8 @@ export interface StripDoc {
   changed: boolean;
 }
 
-/** Files that are not a step: the input, Cockpit's own, the hand-off, my checklist. */
-const NOT_A_STEP = /^(task|ticket|handoff|verify)\.md$/i;
+/** Files that are not a step: the input, Cockpit's own, the hand-off, my checklist, a run's workflow. */
+const NOT_A_STEP = /^(task|ticket|handoff|verify|workflow)\.md$/i;
 const fileOf = (rel: string) => rel.split('/').pop() ?? rel;
 
 export function buildStrip(o: {
@@ -195,7 +196,7 @@ export interface Headline {
   tone: Tone;
   text: string;
   /** What the main button does. */
-  action: 'start-spec' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | null;
+  action: 'start-spec' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | 'continue-workflow' | null;
 }
 
 /**

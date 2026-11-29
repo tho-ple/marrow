@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, readdir, readFile, appendFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, appendFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,12 +21,13 @@ import { nodeFs } from '../core/nodeFs';
 import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
 import { Store } from '../core/store';
-import { cockpitMd } from '../core/flow';
+import { cockpitMd, normalizePhase, SPEC, WORK } from '../core/flow';
 import { addCheck, buildStrip, CHECKS_FILE, DEFAULT_STEPS_YAML, headline, parseChecks, parseSteps, STEPS_FILE, toggleCheck, type StepDef } from '../core/steps';
 import { parseTask } from '../core/task';
+import { autonomy, compileWorkflow, continuePrompt, DEFAULT_WORKFLOW, DEFAULT_WORKFLOW_ID, newRun, parseRun, parseWorkflow, RUN_FILE, runHeadline, runStrip, serializeWorkflow, slug, summarizeRun, validate, WF_FILE, WORKFLOWS_DIR, type RunFile, type Workflow } from '../core/workflow';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
-import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo, WorkflowDoc } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
@@ -413,6 +414,47 @@ async function ownSteps(repo: string): Promise<{ steps: StepDef[]; error: string
   return { steps: d.ok ? d.steps : [], error: null, file: path.join(dataDir, STEPS_FILE) };
 }
 
+// ---------- workflows (COCKPIT-8) ----------
+
+/** The repo's workflows first: one with the same id as mine wins. */
+const workflowDirs = (repo: string | null) => [
+  ...(repo ? [{ dir: path.join(repo, '.work', WORKFLOWS_DIR), where: 'repo' as const }] : []),
+  { dir: path.join(dataDir, WORKFLOWS_DIR), where: 'mine' as const },
+];
+
+async function workflowDocs(repo: string | null): Promise<WorkflowDoc[]> {
+  const out: WorkflowDoc[] = [];
+  for (const { dir, where } of workflowDirs(repo)) {
+    const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /\.md$/i.test(n)).sort();
+    for (const n of names) {
+      const id = n.replace(/\.md$/i, '');
+      if (out.some((d) => d.info.id === id)) continue;
+      const file = path.join(dir, n);
+      const text = (await nodeFs.readFile(file)) ?? '';
+      const r = parseWorkflow(id, text);
+      out.push({
+        info: { id, name: r.ok ? r.wf.name : id, description: r.ok ? r.wf.description : '', autonomy: r.ok ? autonomy(r.wf) : 'semi', where, file, error: r.ok ? null : r.error },
+        wf: r.ok ? r.wf : null,
+        text,
+      });
+    }
+  }
+  return out;
+}
+
+const repoOf = (item: string | null) => (item ? (store.item(item)?.ref.repo ?? null) : null);
+const cliPath = () => path.join(dataDir, 'cockpit-cli.js').replace(/\\/g, '/');
+
+/** The item's run: its copy of the workflow and what run.json recorded. */
+async function itemRun(item: string): Promise<{ wf: Workflow; run: RunFile } | null> {
+  const st = store.item(item);
+  if (!st) return null;
+  const dir = path.join(st.ref.repo, '.work', st.ref.key);
+  const run = parseRun(await nodeFs.readFile(path.join(dir, RUN_FILE)));
+  const r = parseWorkflow(run?.workflow ?? 'run', (await nodeFs.readFile(path.join(dir, WF_FILE))) ?? '');
+  return run && r.ok ? { wf: r.wf, run } : null;
+}
+
 async function overview(item: string): Promise<OverviewView | null> {
   const st = store.item(item);
   if (!st) return null;
@@ -428,6 +470,16 @@ async function overview(item: string): Promise<OverviewView | null> {
   const sessions = card?.sessions ?? [];
   const named = docs.filter((d) => !/\/task\.md$/i.test(d.rel));
   const hasSpec = named.some((d) => /\/spec\.md$/i.test(d.rel));
+  const working = sessions.some((x) => x.status === 'working');
+  const ir = await itemRun(item);
+  const run = ir ? summarizeRun(ir.wf, ir.run, working) : null;
+  let strip = buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working });
+  let hl = headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting });
+  // A run is the item's steps: the strip shows its nodes, not the agent's docs or my own steps.
+  if (run) {
+    strip = [...strip.filter((s) => s.kind === 'spec'), ...runStrip(run), ...strip.filter((s) => s.kind === 'checks')];
+    hl = runHeadline(run, hl);
+  }
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -443,11 +495,13 @@ async function overview(item: string): Promise<OverviewView | null> {
       requirements: brief.requirements,
     },
     gists: named.map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
-    strip: buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working: sessions.some((x) => x.status === 'working') }),
-    headline: headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting }),
+    strip,
+    headline: hl,
     checks,
     stepsError: own.error,
     stepsFile: own.file,
+    workflow: run,
+    workflows: (await workflowDocs(st.ref.repo)).map((d) => d.info),
   };
 }
 
@@ -489,6 +543,12 @@ async function installCli(): Promise<void> {
     await writeFile(path.join(dataDir, 'cockpit.md'), cockpitMd(md, dataDir));
     // My own steps start from the defaults; after that the file is mine.
     if (!existsSync(path.join(dataDir, STEPS_FILE))) await writeFile(path.join(dataDir, STEPS_FILE), DEFAULT_STEPS_YAML);
+    // COCKPIT-8: one workflow to start from; the folder is mine after that.
+    const wfDir = path.join(dataDir, WORKFLOWS_DIR);
+    if (!existsSync(wfDir)) {
+      await mkdir(wfDir, { recursive: true });
+      await writeFile(path.join(wfDir, `${DEFAULT_WORKFLOW_ID}.md`), DEFAULT_WORKFLOW);
+    }
   } catch {
     /* not built (dev without build) */
   }
@@ -615,6 +675,67 @@ function registerIpc(): void {
     const file = (await ownSteps(st?.ref.repo ?? dataDir)).file;
     if (!existsSync(file)) await writeFile(file, DEFAULT_STEPS_YAML);
     await shell.openPath(file);
+  });
+  // COCKPIT-8: workflows. The file is the source; the editor writes the same file.
+  handle('workflows', async (item: string | null) => (await workflowDocs(repoOf(item))).map((d) => d.info));
+  handle('readWorkflow', async (item: string | null, id: string) => (await workflowDocs(repoOf(item))).find((d) => d.info.id === id) ?? null);
+  handle('previewWorkflow', (item: string | null, wf: Workflow) => {
+    const st = item ? store.item(item) : undefined;
+    return compileWorkflow(wf, { key: st?.ref.key ?? '<KEY>', cli: cliPath(), repo: (st?.ref.repo ?? '<repo>').replace(/\\/g, '/') });
+  });
+  handle('saveWorkflow', async (item: string | null, wf: Workflow, where: 'repo' | 'mine', was: string | null) => {
+    const problems = validate(wf);
+    if (problems.length) return { ok: false, error: problems[0] };
+    const target = workflowDirs(repoOf(item)).find((d) => d.where === where);
+    if (!target) return { ok: false, error: 'No repo to save it in: open it from a work item.' };
+    const id = was ?? slug(wf.name);
+    const file = path.join(target.dir, `${id}.md`);
+    if (!was && existsSync(file)) return { ok: false, error: `${id}.md exists already: pick another name.` };
+    await mkdir(target.dir, { recursive: true });
+    // Saved into the repo, mine stays: the repo's copy wins there, every other repo keeps mine.
+    await writeFile(file, serializeWorkflow({ ...wf, id }));
+    return { ok: true, id };
+  });
+  handle('runWorkflow', async (item: string, id: string) => {
+    const st = store.item(item);
+    if (!st) return null;
+    const doc = (await workflowDocs(st.ref.repo)).find((d) => d.info.id === id);
+    if (!doc?.wf) {
+      send({ kind: 'toast', text: doc ? `${id}: ${doc.info.error}` : `No workflow ${id}.` });
+      return null;
+    }
+    const dir = path.join(st.ref.repo, '.work', st.ref.key);
+    // The run keeps its own copy, so editing the workflow later doesn't change a run under way.
+    const wfAbs = path.join(dir, WF_FILE);
+    await writeFile(wfAbs, doc.text);
+    readState[readStateKey(wfAbs)] = doc.text;
+    await nodeFs.writeFile(readStateFile, JSON.stringify(readState));
+    await writeFile(path.join(dir, RUN_FILE), JSON.stringify(newRun(doc.wf, new Date()), null, 2));
+    // A workflow says itself what is needed; it doesn't wait for a spec.
+    if (normalizePhase(st.front.phase) === SPEC) await store.moveTo(item, WORK, `workflow ${doc.wf.name}`);
+    await store.log(item, `workflow · ${doc.wf.name} started`);
+    const prompt = compileWorkflow(doc.wf, { key: st.ref.key, cli: cliPath(), repo: st.ref.repo.replace(/\\/g, '/') });
+    return openClaude({ cwd: store.folderOf(st), prompt, item, phase: WORK, title: `▶ ${doc.wf.name}` });
+  });
+  handle('continueWorkflow', async (item: string) => {
+    const st = store.item(item);
+    const ir = await itemRun(item);
+    if (!st || !ir) return null;
+    const s = summarizeRun(ir.wf, ir.run, false);
+    if (s.halted) {
+      ir.run.events.push({ at: new Date().toISOString(), node: s.halted.node, kind: 'pass', by: 'me' });
+      await writeFile(path.join(st.ref.repo, '.work', st.ref.key, RUN_FILE), JSON.stringify(ir.run, null, 2));
+    }
+    await store.log(item, `workflow · ${s.halted ? `${s.halted.node} · I said go on` : 'continued'}`);
+    // The session that ran it knows the workflow: a short prompt. A new one gets all of it.
+    const card = store.view(ownTabs()).items.find((c) => c.id === item);
+    const live = card?.sessions.find((x) => x.status !== 'ended' && x.tab && ptys.get(x.tab)?.alive);
+    if (live?.tab) {
+      pasteAndSubmit(ptys.get(live.tab)!, continuePrompt(ir.wf, s, st.ref.key, null));
+      return tabInfo(ptys.get(live.tab)!);
+    }
+    const full = compileWorkflow(ir.wf, { key: st.ref.key, cli: cliPath(), repo: st.ref.repo.replace(/\\/g, '/') });
+    return openClaude({ cwd: store.folderOf(st), prompt: continuePrompt(ir.wf, s, st.ref.key, full), item, phase: WORK, title: `▶ ${ir.wf.name}` });
   });
   handle('moveTo', (item: string, phase: string, note?: string) => store.moveTo(item, phase, note));
   handle('moveCard', (card: string, lane) => store.moveCard(card, lane));

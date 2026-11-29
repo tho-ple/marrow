@@ -13,6 +13,7 @@ import { phaseDone } from './board';
 import { api, h } from './dom';
 import { cardOf, state } from './state';
 import { toast } from './ui';
+import { verificationBlock, workflowPicker } from './workflow';
 
 // COLOR-4: diagrams take the brand palette from the kit's tokens (mermaid needs the values, not var()).
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(`--marrow-${name}`).trim();
@@ -381,11 +382,15 @@ export class Pane {
       'approve-spec': ['✓ approve spec', () => card && phaseDone(card)],
       'go-to-session': ['go to session', goToSession],
       'start-session': ['start session', startSession],
+      'continue-workflow': [o.workflow?.status === 'stopped' ? 'go on anyway' : 'go on', async () => card && actions.opened(await api.continueWorkflow(card.id))],
       archive: ['archive', async () => card && (await api.archive(card.id)) && toast(`${f.key} archived.`)],
     };
     const buttons: HTMLElement[] = [];
     if (card && hl.action) buttons.push(h('button.mini.primary.ov-act', { text: act[hl.action][0], 'data-action': hl.action, onclick: () => void act[hl.action!][1]() }));
     if (card && f.phase === 'work') buttons.push(h('button.mini', { text: '✓ done', title: 'The work item is finished', onclick: () => void phaseDone(card) }));
+    // COCKPIT-8: run a workflow; while one runs, it is the item's steps.
+    if (card && f.phase !== 'done' && o.workflow?.status !== 'running')
+      buttons.push(h('button.mini.ov-wf', { text: o.workflow ? '▶ workflow…' : '▶ run a workflow', title: 'Pick a workflow and let it run', onclick: () => void workflowPicker(card.id, () => void this.openOverview(true)) }));
     if (card && card.hasHandoff && f.phase !== 'done') buttons.push(h('button.mini', { text: 'continue', title: `Fresh session with /continue ${f.key}`, onclick: async () => actions.opened(await api.continueItem(card.id)) }));
     const latest = o.latest;
     const now = h(
@@ -412,7 +417,7 @@ export class Pane {
     );
 
     // ---- 2. the strip: spec, the agent's docs, my checks and my steps ----
-    const mark = { done: '✓', now: '●', todo: '○', wait: '◐' } as const;
+    const mark = { done: '✓', now: '●', todo: '○', wait: '◐', failed: '✗' } as const;
     const strip = h(
       'ol.ov-strip',
       {},
@@ -426,6 +431,8 @@ export class Pane {
         const cls = `chip st-${st.state} k-${st.kind}${st.changed ? ' changed' : ''}`;
         let el: HTMLElement;
         if (st.run && card) el = h('button', { class: cls, title: `Start ${st.run} in a new Claude tab`, onclick: async () => actions.opened(await api.runStep(card.id, st.id)) }, inner);
+        else if (st.kind === 'check')
+          el = h('button', { class: cls, title: `Check ${st.id}`, onclick: () => this.content.querySelector(`.ov-verify li[data-check="${CSS.escape(st.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }) }, inner);
         else if (st.kind === 'checks') el = h('button', { class: cls, title: 'Your checklist (verify.md)', onclick: () => this.openSection('checks') }, inner);
         else if (st.rel) el = h('button.doc-link', { class: cls, 'data-rel': st.rel, title: st.changed ? `${st.rel} · changed since you last read it` : `Open ${st.rel}`, onclick: () => void this.openDoc(st.rel!) }, inner);
         else el = h('span', { class: cls, title: st.kind === 'spec' ? 'No spec.md yet' : st.label }, inner);
@@ -537,6 +544,7 @@ export class Pane {
         h('div.ov-meta', {}, h('span.ov-step', { text: f.phase }), f.branch ? h('span', { text: `${f.branch} → ${f.base}` }) : null, h('span.muted', { text: o.repo })),
         now,
         strip,
+        o.workflow ? verificationBlock(o.workflow, () => void this.openDoc(`.work/${f.key}/workflow.md`)) : null,
         stepsNote,
         h(
           'div.ov-secs',
@@ -673,6 +681,11 @@ export class Pane {
   /** Doc written or changed by a step (WS-6). */
   async onDocEvent(item: string, rel: string): Promise<void> {
     if (item !== this.item) return;
+    // A workflow run recorded a node: only the overview shows it.
+    if (rel.endsWith('/run.json')) {
+      if (this.mode === 'overview') await this.openOverview(true);
+      return;
+    }
     const card = cardOf(item);
     const decision = autoOpen(rel, card?.key ?? null, this.lastInteraction, Date.now());
     if (decision === 'ignore') return;

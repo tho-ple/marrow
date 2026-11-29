@@ -395,6 +395,36 @@ describe('store', () => {
     expect((await runCli(['check', 'K-9', 'spec'], repo)).code).toBe(2);
   });
 
+  it('cockpit-cli records a workflow run: verify runs the check command, a failure loops and then stops (COCKPIT-8)', async () => {
+    const repo = tmp('wf-repo');
+    const dir = path.join(repo, '.work', 'K-1');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'task.md'), '---\nkey: K-1\nphase: work\n---\n');
+    // The check passes once ok.txt exists, so the test drives it from outside.
+    writeFileSync(path.join(repo, 'check.js'), "process.exit(require('fs').existsSync('ok.txt') ? 0 : 3);\n");
+    writeFileSync(
+      path.join(dir, 'workflow.md'),
+      '---\nname: T\nnodes:\n  - step: fix\n    do: make it pass\n    until: exists\n    max: 2\n  - check: exists\n    run: node check.js\n    show: always\n  - check: looked\n    evidence: a screenshot\n  - gate: me\n    ask: the screenshot\n---\n',
+    );
+    const now = () => new Date('2026-11-29T10:00:00Z');
+    const runJson = () => JSON.parse(readFileSync(path.join(dir, 'run.json'), 'utf8'));
+    expect(await runCli(['step', 'K-1', 'fix', 'changed', 'a', 'line'], repo, now)).toEqual({ code: 0, out: 'recorded · go on with check `exists`.' });
+    const r1 = await runCli(['verify', 'K-1', 'exists'], repo, now);
+    expect(r1.code).toBe(1);
+    expect(r1.out).toMatch(/^failed · exists · exit 3 · FAILED · round 1 of 2: go back to step `fix`/);
+    const r2 = await runCli(['verify', 'K-1', 'exists'], repo, now);
+    expect(r2.out).toMatch(/STOP · check exists failed after 2 rounds/);
+    expect(runJson().events.at(-1)).toMatchObject({ node: 'exists', ok: false, by: 'command', code: 3, halt: 'stop' });
+    writeFileSync(path.join(repo, 'ok.txt'), '');
+    // The exit code decides, whatever the agent says.
+    expect(await runCli(['verify', 'K-1', 'exists', '--failed'], repo, now)).toMatchObject({ code: 0, out: 'ok · exists · exit 0 · passed · go on with check `looked`.' });
+    expect((await runCli(['verify', 'K-1', 'looked'], repo, now)).code).toBe(2);
+    expect(await runCli(['verify', 'K-1', 'looked', '--evidence', 'shot.png'], repo, now)).toMatchObject({ code: 0 });
+    expect(await runCli(['gate', 'K-1', 'me'], repo, now)).toMatchObject({ code: 0, out: expect.stringContaining('STOP') });
+    expect(runJson().events.map((e: { node: string; by?: string }) => `${e.node}:${e.by ?? '-'}`)).toEqual(['fix:-', 'exists:command', 'exists:command', 'exists:command', 'looked:agent', 'me:-']);
+    expect(await runCli(['verify', 'K-1', 'fix'], repo, now)).toMatchObject({ code: 2, out: '"fix" is no check of "T". Its checks: exists, looked' });
+  });
+
   it('creates a work item from a plain prompt or from nothing, with a key made from the repo name', async () => {
     const data = tmp('free-data');
     const repo = path.join(tmp('free'), 'gym app');

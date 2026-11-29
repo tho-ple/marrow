@@ -623,3 +623,77 @@ details.ov-sec .ov-log { margin-left: 0; }
 .ov-checklist label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
 .ov-checklist li.done span { color: var(--muted); text-decoration: line-through; }
 .ov-check-add { width: 100%; box-sizing: border-box; font-size: 13px; padding: 4px 8px; margin: 2px 0 4px; }
+
+/* ---------- COCKPIT-8: workflows ---------- */
+.ov-strip .st-failed { border-color: var(--danger); color: var(--fg); }
+.ov-strip .st-failed .ov-mark { color: var(--danger); }
+.ov-strip .k-check .ov-chip-label::before { content: '◇ '; color: var(--muted); }
+.ov-strip .k-gate .ov-chip-label::before { content: '⏸ '; color: var(--muted); }
+
+.ov-verify { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-side); }
+.ov-verify[data-status='finished'] { border-color: color-mix(in srgb, var(--s-ready) 55%, var(--border)); }
+.ov-verify[data-status='stopped'] { border-color: var(--danger); }
+.ov-verify[data-status='waiting'] { border-color: var(--s-needs-input); }
+.ov-verify-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.ov-verify-count { font-family: var(--mono); font-size: 12px; color: var(--fg-2); }
+.ov-verify-list { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.ov-verify-list li { display: grid; grid-template-columns: 16px minmax(80px, max-content) 1fr; gap: 2px 8px; padding: 3px 0; align-items: baseline; }
+.ov-verify-list .v-mark { font-weight: 700; }
+.ov-verify-list .v-ok .v-mark { color: var(--s-ready); }
+.ov-verify-list .v-fail .v-mark, .ov-verify-list .v-fail .v-id { color: var(--danger); }
+.ov-verify-list .v-open { color: var(--muted); }
+.ov-verify-list .v-id { font-family: var(--mono); font-size: 12.5px; }
+.ov-verify-list .v-how { color: var(--fg-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.ov-verify-list .v-out { grid-column: 2 / -1; }
+.ov-verify-list .v-out summary { cursor: pointer; font-size: 11.5px; color: var(--muted); }
+.ov-verify-list .v-out pre { margin: 4px 0; max-height: 220px; overflow: auto; font-size: 11.5px; background: var(--code-bg); padding: 6px 8px; border-radius: var(--r-sm); }
+.ov-verify-hidden { margin: 6px 0 0; }
+
+.wf-auto[data-auto='automated'] { color: var(--s-ready); border-color: color-mix(in srgb, var(--s-ready) 50%, var(--border)); }
+.wf-auto[data-auto='semi'] { color: var(--s-working); border-color: color-mix(in srgb, var(--s-working) 50%, var(--border)); }
+.wf-pick-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.wf-pick-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); }
+.wf-pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-pick-foot { display: flex; align-items: center; gap: 12px; }
+
+.wf-edit { display: flex; flex-direction: column; gap: 10px; }
+.wf-meta { display: grid; grid-template-columns: 1fr 1.6fr auto auto; gap: 10px; align-items: end; }
+.wf-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wf-field-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.wf-field input, .wf-field select { width: 100%; box-sizing: border-box; }
+.wf-badge { padding-bottom: 4px; }
+.wf-legend { margin-top: -2px; }
+.wf-graph { position: relative; padding-left: 34px; }
+.wf-loops { position: absolute; left: 0; top: 0; width: 34px; overflow: visible; pointer-events: none; }
+.wf-loops path { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.wf-loops polygon { fill: var(--accent); }
+.wf-loops text { fill: var(--accent); font-size: 10px; font-family: var(--mono); text-anchor: middle; }
+.wf-nodes { display: flex; flex-direction: column; }
+.wf-node { border: 1px solid var(--border); border-left: 3px solid var(--border-active); border-radius: var(--r-md); background: var(--bg-side); padding: 6px 10px 8px; }
+.wf-node[data-kind='step'] { border-left-color: var(--accent); }
+.wf-node[data-kind='check'] { border-left-color: var(--s-ready); }
+.wf-node[data-kind='gate'] { border-left-color: var(--s-needs-input); }
+.wf-node.dragging { opacity: 0.4; }
+.wf-node.drop { outline: 1px dashed var(--accent); }
+.wf-node-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+.wf-grip { cursor: grab; color: var(--muted); font-size: 11px; letter-spacing: -2px; padding-right: 2px; user-select: none; }
+.wf-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; color: var(--fg-2); width: 42px; }
+.wf-node[data-kind='step'] .wf-kind { color: var(--accent); }
+.wf-node[data-kind='check'] .wf-kind { color: var(--s-ready); }
+.wf-node[data-kind='gate'] .wf-kind { color: var(--s-needs-input); }
+.wf-id { font-family: var(--mono); font-size: 12px; width: 150px; padding: 1px 6px; }
+.wf-body { display: flex; flex-direction: column; gap: 5px; }
+.wf-text { width: 100%; box-sizing: border-box; resize: vertical; font-size: 13px; padding: 4px 8px; }
+.wf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wf-run { flex: 1; min-width: 180px; font-family: var(--mono); font-size: 12.5px; padding: 2px 6px; }
+.wf-max { width: 48px; }
+.wf-link { display: flex; justify-content: center; gap: 6px; height: 22px; align-items: center; position: relative; }
+.wf-link::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; border-left: 1px solid var(--border-active); z-index: 0; }
+.wf-add { position: relative; z-index: 1; width: 18px; height: 18px; line-height: 16px; border-radius: 50%; border: 1px solid var(--border-active); background: var(--card); color: var(--muted); font-size: 13px; padding: 0; opacity: 0.6; }
+.wf-add:hover { opacity: 1; color: var(--fg); border-color: var(--accent); }
+.wf-link .mini { position: relative; z-index: 1; }
+.wf-more > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.wf-notes { width: 100%; box-sizing: border-box; margin-top: 4px; font-size: 13px; }
+.wf-preview { white-space: pre-wrap; font-size: 11.5px; max-height: 260px; overflow: auto; background: var(--code-bg); padding: 8px; border-radius: var(--r-sm); margin: 4px 0 0; }
+.wf-foot { display: flex; align-items: center; gap: 8px; position: sticky; bottom: -16px; background: var(--card); padding: 8px 0 4px; }
+.wf-problems { margin: 0; }
