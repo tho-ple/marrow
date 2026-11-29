@@ -305,7 +305,14 @@ function render(): void {
     glance.replaceChildren();
     renderWelcome();
   }
-  if (it && state.view === null) termsHost.dataset.empty = sessionsOf(it.id).length ? 'Pick a session above.' : `No session for ${it.key}. + starts one; nothing starts on its own.`;
+  if (it && state.view === null) {
+    const ss = sessionsOf(it.id);
+    termsHost.dataset.empty = !ss.length
+      ? `No session for ${it.key}. + starts one; nothing starts on its own.`
+      : ss.every((s) => !s.tab)
+        ? `${ss.length === 1 ? `“${ss[0].name}” runs` : `${ss.length} sessions run`} outside Marrow, in another window. Click it above to resume it here.`
+        : 'Pick a session above.';
+  }
   renderToolhead();
   renderExplorer();
   renderCrumb();
