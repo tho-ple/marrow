@@ -12,6 +12,7 @@ import type { Check, Headline, StripStep } from '../core/steps';
 import type { NextStep } from '../core/flow';
 import type { RateLimits } from '../core/limits';
 import type { UsageSummary } from '../core/usage';
+import type { Workflow, WorkflowStatus } from '../core/workflows';
 
 export interface TabInfo {
   tab: string;
@@ -97,6 +98,27 @@ export interface OverviewView extends Overview {
   /** steps.yaml couldn't be read: why. */
   stepsError: string | null;
   stepsFile: string;
+  /** The workflow this item runs (.work/<KEY>/workflow.md), with my report. */
+  workflow: WorkflowView | null;
+}
+
+/** A workflow file I can pick, edit and run. */
+export interface WorkflowFile {
+  id: string;
+  file: string;
+  /** mine: the data folder, for every repo. repo: <repo>/.work/workflows, wins on the same id. */
+  scope: 'mine' | 'repo';
+  wf: Workflow | null;
+  /** Why the file couldn't be read. */
+  error: string | null;
+  autonomy: string;
+}
+
+export interface WorkflowView extends WorkflowStatus {
+  /** The snapshot the agent follows. */
+  rel: string;
+  /** Cockpit is re-running the check commands right now. */
+  verifying: boolean;
 }
 
 /** A code reference in a doc, as the renderer found it. */
@@ -207,7 +229,7 @@ export interface CockpitApi {
   detail(item: string): Promise<DetailView | null>;
   continueItem(item: string): Promise<TabInfo | null>;
   previewIntake(repo: string, text: string, title: string): Promise<IntakePreview | null>;
-  intake(o: { text: string; title: string; repo: string; gitignore: boolean }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
+  intake(o: { text: string; title: string; repo: string; gitignore: boolean; workflow?: string | null }): Promise<{ ok: boolean; error?: string; item?: string; key?: string }>;
   /** Looks for .work folders the board doesn't know yet (also runs by itself). */
   discover(): Promise<void>;
   logNote(item: string, text: string): Promise<void>;
@@ -231,6 +253,15 @@ export interface CockpitApi {
   toggleCheck(item: string, line: number, done: boolean): Promise<void>;
   /** Opens steps.yaml (the repo's, else the data folder's) in the default app. */
   editSteps(item: string): Promise<void>;
+  /** Workflows for a repo: mine and the repo's own (repo wins on the same id). */
+  workflows(repo?: string): Promise<WorkflowFile[]>;
+  /** Writes a workflow from the editor; a new one gets a file named after it. */
+  saveWorkflow(o: { file: string | null; scope: 'mine' | 'repo'; repo?: string; wf: Workflow }): Promise<{ ok: boolean; file?: string; error?: string }>;
+  deleteWorkflow(file: string): Promise<boolean>;
+  /** Snapshots the workflow into the item and starts it in a new Claude tab. */
+  runWorkflow(item: string, file: string): Promise<TabInfo | null>;
+  /** Re-runs the check commands of the item's workflow. */
+  verifyWorkflow(item: string): Promise<void>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
   openInEditor(item: string, rel: string, line: number | null): Promise<void>;
   editorName(): Promise<string | null>;

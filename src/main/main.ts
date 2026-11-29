@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { copyFile, readdir, readFile, appendFile, stat, writeFile } from 'node:fs/promises';
+import { exec, execFile } from 'node:child_process';
+import { copyFile, mkdir, readdir, readFile, appendFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,11 +22,33 @@ import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
 import { Store } from '../core/store';
 import { cockpitMd } from '../core/flow';
-import { addCheck, buildStrip, CHECKS_FILE, DEFAULT_STEPS_YAML, headline, parseChecks, parseSteps, STEPS_FILE, toggleCheck, type StepDef } from '../core/steps';
+import { addCheck, buildStrip, CHECKS_FILE, DEFAULT_STEPS_YAML, headline, parseChecks, parseSteps, STEPS_FILE, toggleCheck, type Headline, type StepDef, type StripStep } from '../core/steps';
 import { parseTask } from '../core/task';
+import {
+  autonomy,
+  DEFAULT_WORKFLOW,
+  parseRun,
+  parseSnapshot,
+  parseVerified,
+  parseWorkflow,
+  RUN_FILE,
+  runPrompt,
+  serializeWorkflow,
+  slug,
+  SNAPSHOT_FILE,
+  snapshotText,
+  tail,
+  validate,
+  VERIFIED_FILE,
+  workflowHeadline,
+  workflowStatus,
+  WORKFLOWS_DIR,
+  type Verified,
+  type Workflow,
+} from '../core/workflows';
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
-import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo } from '../shared/api';
+import type { CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo, WorkflowFile, WorkflowView } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
@@ -413,6 +435,155 @@ async function ownSteps(repo: string): Promise<{ steps: StepDef[]; error: string
   return { steps: d.ok ? d.steps : [], error: null, file: path.join(dataDir, STEPS_FILE) };
 }
 
+// ---------- workflows: what has to be done for a kind of task, and what I want to see ----------
+
+const myWorkflows = path.join(dataDir, WORKFLOWS_DIR);
+const repoWorkflows = (repo: string) => path.join(repo, '.work', WORKFLOWS_DIR);
+
+async function workflowFiles(repo?: string): Promise<WorkflowFile[]> {
+  const out = new Map<string, WorkflowFile>();
+  const dirs: Array<[string, WorkflowFile['scope']]> = [[myWorkflows, 'mine']];
+  if (repo) dirs.push([repoWorkflows(repo), 'repo']);
+  for (const [dir, scope] of dirs) {
+    for (const n of (await readdir(dir).catch(() => [] as string[])).filter((x) => /\.md$/i.test(x))) {
+      const file = path.join(dir, n);
+      const id = n.replace(/\.md$/i, '');
+      const r = parseWorkflow((await nodeFs.readFile(file)) ?? '', id);
+      out.set(id, { id, file, scope, wf: r.ok ? r.wf : null, error: r.ok ? null : r.error, autonomy: r.ok ? autonomy(r.wf).label : '' });
+    }
+  }
+  return [...out.values()].sort((a, b) => (a.wf?.name ?? a.id).localeCompare(b.wf?.name ?? b.id));
+}
+
+/** Only files in a workflows folder Cockpit knows: mine, or a repo's .work/workflows. */
+function isWorkflowFile(file: unknown): file is string {
+  if (typeof file !== 'string' || !/\.md$/i.test(file)) return false;
+  const dir = path.dirname(path.resolve(file));
+  if (path.relative(myWorkflows, dir) === '') return true;
+  return path.basename(dir) === WORKFLOWS_DIR && path.basename(path.dirname(dir)) === '.work';
+}
+
+async function saveWorkflow(o: { file: string | null; scope: 'mine' | 'repo'; repo?: string; wf: Workflow }): Promise<{ ok: boolean; file?: string; error?: string }> {
+  const problems = validate(o.wf);
+  if (problems.length) return { ok: false, error: problems[0] };
+  let file = o.file;
+  if (file && !isWorkflowFile(file)) return { ok: false, error: 'Not a workflow file.' };
+  if (!file) {
+    const dir = o.scope === 'repo' && o.repo ? repoWorkflows(o.repo) : myWorkflows;
+    await mkdir(dir, { recursive: true });
+    const base = slug(o.wf.name);
+    let n = 1;
+    file = path.join(dir, `${base}.md`);
+    while (existsSync(file)) file = path.join(dir, `${base}-${++n}.md`);
+  }
+  await writeFile(file, serializeWorkflow(o.wf));
+  return { ok: true, file };
+}
+
+const itemFile = (st: { ref: { repo: string; key: string } }, name: string) => path.join(st.ref.repo, '.work', st.ref.key, name);
+
+async function runWorkflow(item: string, file: string): Promise<TabInfo | null> {
+  const st = store.item(item);
+  if (!st || !isWorkflowFile(file)) return null;
+  const r = parseWorkflow((await nodeFs.readFile(file)) ?? '', path.basename(file, '.md'));
+  if (!r.ok) {
+    send({ kind: 'toast', text: `${path.basename(file)}: ${r.error}` });
+    return null;
+  }
+  // A new run starts clean; the last one's log stays next to it.
+  const run = itemFile(st, RUN_FILE);
+  if (existsSync(run)) await rename(run, itemFile(st, `run-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.log`)).catch(() => {});
+  await rm(itemFile(st, VERIFIED_FILE), { force: true });
+  await writeFile(itemFile(st, SNAPSHOT_FILE), snapshotText(r.wf, st.ref.key));
+  // The workflow says what has to happen: a spec step is in it, or not needed.
+  if (st.front.phase === 'spec') await store.moveTo(item, 'work', `workflow ${r.wf.name}`);
+  await store.log(item, 'workflow · started', `${r.wf.name} · ${autonomy(r.wf).label}`);
+  return openClaude({ cwd: store.folderOf(st), prompt: runPrompt(r.wf, st.ref.key), item, phase: 'work' });
+}
+
+const verifying = new Set<string>();
+
+function runCheck(cmd: string, cwd: string): Promise<Omit<Verified, 'id'>> {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    exec(cmd, { cwd, windowsHide: true, timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      resolve({ ok: !err, code, tail: tail(`${out ?? ''}${errOut ? `\n${errOut}` : ''}`), ms: Date.now() - t0 });
+    });
+  });
+}
+
+/** Cockpit's own proof: every check with a command runs again where the item's code is. */
+async function verifyWorkflow(item: string): Promise<void> {
+  const st = store.item(item);
+  if (!st || verifying.has(item)) return;
+  const snap = parseSnapshot((await nodeFs.readFile(itemFile(st, SNAPSHOT_FILE))) ?? '');
+  if (!snap.ok) return;
+  const checks = snap.wf.nodes.filter((n) => n.kind === 'check' && n.run);
+  if (!checks.length) return;
+  const rel = `.work/${st.ref.key}/${RUN_FILE}`;
+  verifying.add(item);
+  send({ kind: 'doc', item, rel });
+  try {
+    const results: Verified[] = [];
+    for (const n of checks) results.push({ id: n.id, ...(await runCheck(n.run!, store.folderOf(st))) });
+    await writeFile(itemFile(st, VERIFIED_FILE), JSON.stringify({ at: new Date().toISOString(), results }, null, 2));
+    const pass = results.filter((x) => x.ok).length;
+    await store.log(item, 'workflow · verified', `${pass}/${results.length} check commands pass`);
+    if (pass < results.length && settings.notify && Notification.isSupported()) new Notification({ title: APP_NAME, body: `${st.ref.key}: a check failed` }).show();
+  } finally {
+    verifying.delete(item);
+    send({ kind: 'doc', item, rel });
+  }
+}
+
+async function workflowView(item: string, working: boolean): Promise<WorkflowView | null> {
+  const st = store.item(item);
+  if (!st) return null;
+  const text = await nodeFs.readFile(itemFile(st, SNAPSHOT_FILE));
+  if (text === null) return null;
+  const snap = parseSnapshot(text);
+  if (!snap.ok) return null;
+  const runAbs = itemFile(st, RUN_FILE);
+  const runStat = await stat(runAbs).catch(() => null);
+  const evidence = (await readdir(itemFile(st, 'evidence')).catch(() => [] as string[])).map((n) => `.work/${st.ref.key}/evidence/${n}`);
+  const status = workflowStatus({
+    wf: snap.wf,
+    run: parseRun(await nodeFs.readFile(runAbs)),
+    verified: parseVerified(await nodeFs.readFile(itemFile(st, VERIFIED_FILE))),
+    runChangedAt: runStat ? new Date(runStat.mtimeMs).toISOString() : null,
+    evidence,
+    working,
+  });
+  return { ...status, rel: `.work/${st.ref.key}/${SNAPSHOT_FILE}`, verifying: verifying.has(item) };
+}
+
+/** Once the agent is through, the checks run again by themselves: automated means I don't press anything. */
+async function autoVerify(item: string): Promise<void> {
+  const card = store.view(ownTabs()).items.find((c) => c.id === item);
+  const working = card?.sessions.some((x) => x.status === 'working') ?? false;
+  const v = await workflowView(item, working);
+  if (v?.needsVerify && !v.verifying) await verifyWorkflow(item);
+}
+
+/** With a workflow, the strip is its nodes: the spec first if there is one, my checklist last. The docs stay in Docs. */
+function workflowStrip(base: StripStep[], w: WorkflowView): StripStep[] {
+  const spec = base.filter((x) => x.kind === 'spec' && x.rel);
+  const checks = base.filter((x) => x.kind === 'checks');
+  const nodes: StripStep[] = w.nodes.map((n) => ({ kind: 'wf', id: n.id, label: n.kind === 'gate' ? `⏸ ${n.label}` : n.label, state: n.state, rel: null, changed: false, note: null, run: null }));
+  return [...spec, ...nodes, ...checks];
+}
+
+function workflowHeadlineFor(w: WorkflowView, sessions: Array<{ status: string }>, phase: string): Headline | null {
+  const live = sessions.filter((s) => s.status !== 'ended');
+  if (phase === 'done') return null;
+  if (live.some((s) => s.status === 'needs-input')) return { tone: 'you', text: 'A session waits for your input', action: 'go-to-session' };
+  if (w.verifying) return { tone: 'busy', text: 'Verifying the checks…', action: null };
+  const h = workflowHeadline(w, live.some((s) => s.status === 'working'));
+  const action: Headline['action'] = h.tone === 'done' ? null : live.length ? 'go-to-session' : h.tone === 'busy' ? null : 'start-session';
+  return { tone: h.tone, text: h.text, action };
+}
+
 async function overview(item: string): Promise<OverviewView | null> {
   const st = store.item(item);
   if (!st) return null;
@@ -428,6 +599,9 @@ async function overview(item: string): Promise<OverviewView | null> {
   const sessions = card?.sessions ?? [];
   const named = docs.filter((d) => !/\/task\.md$/i.test(d.rel));
   const hasSpec = named.some((d) => /\/spec\.md$/i.test(d.rel));
+  const working = sessions.some((x) => x.status === 'working');
+  const workflow = await workflowView(item, working);
+  const plain = () => headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting });
   return {
     ...o,
     front: { ...o.front, ...st.front },
@@ -443,11 +617,15 @@ async function overview(item: string): Promise<OverviewView | null> {
       requirements: brief.requirements,
     },
     gists: named.map((d) => ({ rel: d.rel, ...gistOf(d.rel.split('/').pop()!, d.md) })),
-    strip: buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working: sessions.some((x) => x.status === 'working') }),
-    headline: headline({ phase: st.front.phase, hasSpec, sessions, unread: named.some((d) => d.changed && !/\/verify\.md$/i.test(d.rel)), logWaits: o.waiting }),
+    // A workflow replaces my own steps: it says what has to happen.
+    strip: workflow
+      ? workflowStrip(buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: [], checks, working }), workflow)
+      : buildStrip({ phase: st.front.phase, key: st.ref.key, docs: named, own: own.steps, checks, working }),
+    headline: (workflow && workflowHeadlineFor(workflow, sessions, st.front.phase)) || plain(),
     checks,
     stepsError: own.error,
     stepsFile: own.file,
+    workflow,
   };
 }
 
@@ -489,6 +667,11 @@ async function installCli(): Promise<void> {
     await writeFile(path.join(dataDir, 'cockpit.md'), cockpitMd(md, dataDir));
     // My own steps start from the defaults; after that the file is mine.
     if (!existsSync(path.join(dataDir, STEPS_FILE))) await writeFile(path.join(dataDir, STEPS_FILE), DEFAULT_STEPS_YAML);
+    // …and so does the first workflow.
+    if (!existsSync(myWorkflows)) {
+      await mkdir(myWorkflows, { recursive: true });
+      await writeFile(path.join(myWorkflows, 'dependency-update.md'), DEFAULT_WORKFLOW);
+    }
   } catch {
     /* not built (dev without build) */
   }
@@ -610,6 +793,15 @@ function registerIpc(): void {
     const md = abs ? await nodeFs.readFile(abs) : null;
     if (abs && md !== null) await writeChecks(item, abs, toggleCheck(md, Number(line), !!done));
   });
+  handle('workflows', (repo?: string) => workflowFiles(typeof repo === 'string' ? repo : undefined));
+  handle('saveWorkflow', (o: { file: string | null; scope: 'mine' | 'repo'; repo?: string; wf: Workflow }) => saveWorkflow(o));
+  handle('deleteWorkflow', async (file: string) => {
+    if (!isWorkflowFile(file)) return false;
+    await rm(file, { force: true });
+    return true;
+  });
+  handle('runWorkflow', (item: string, file: string) => runWorkflow(item, file));
+  handle('verifyWorkflow', (item: string) => verifyWorkflow(item));
   handle('editSteps', async (item: string) => {
     const st = store.item(item);
     const file = (await ownSteps(st?.ref.repo ?? dataDir)).file;
@@ -886,11 +1078,13 @@ const ready = app.whenReady().then(async () => {
     else if (e.kind === 'doc') {
       send({ kind: 'doc', item: e.item, rel: e.rel });
       void refreshUnread(e.item);
+      if (e.rel.endsWith(`/${RUN_FILE}`)) void autoVerify(e.item);
     }
     else if (e.kind === 'step-ended') {
       send({ kind: 'step-ended', item: e.item, session: e.session, phase: e.phase, name: e.name });
       pushBoard();
       void proposeCommit(e.item);
+      void autoVerify(e.item);
     } else if (e.kind === 'needs-input') {
       pushBoard();
       if (settings.notify && Notification.isSupported()) {
