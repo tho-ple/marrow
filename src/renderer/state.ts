@@ -9,7 +9,7 @@ export interface TabState {
 }
 
 export const state = {
-  board: { cards: [], items: [], needsMe: 0 } as BoardView,
+  board: { cards: [], items: [], parked: [], needsMe: 0 } as BoardView,
   tabs: new Map<string, TabState>(),
   order: [] as string[],
   /** 'board' or a tab id. */

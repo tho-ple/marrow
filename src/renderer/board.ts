@@ -1,9 +1,9 @@
 import { LANE_TITLE, LANES, type Lane } from '../core/board';
 import { doneLabel } from '../core/flow';
-import type { ItemView, SessionCard, SessionView } from '../core/store';
+import type { ItemView, ParkedView, SessionCard, SessionView } from '../core/store';
 import { actions } from './actions';
 import { cancelCard, folderPicker, intakeDialog } from './dialogs';
-import { $, api, dot, h } from './dom';
+import { $, api, dot, h, relTime } from './dom';
 import { state } from './state';
 import { confirmBox, promptBox, toast } from './ui';
 
@@ -31,7 +31,7 @@ export function renderBoard(): void {
       : null;
   const lanes = LANES.map((lane) => renderLane(lane, b.cards.filter((c) => c.lane === lane)));
   root.replaceChildren(
-    ...([h('div.board-layout', {}, h('div.board-main', {}, empty, h('div.lanes', {}, lanes)), renderSidebar(b.items))].filter(Boolean) as HTMLElement[]),
+    ...([h('div.board-layout', {}, h('div.board-main', {}, empty, h('div.lanes', {}, lanes)), renderSidebar(b.items, b.parked))].filter(Boolean) as HTMLElement[]),
   );
 }
 
@@ -120,19 +120,22 @@ export function itemInFolder(items: ItemView[], folder: string): ItemView | unde
   return here.length === 1 ? here[0] : undefined;
 }
 
-function renderSidebar(items: ItemView[]): HTMLElement {
-  const groups = new Map<string, ItemView[]>();
-  for (const i of items) groups.set(norm(i.repo), [...(groups.get(norm(i.repo)) ?? []), i]);
-  const body = [...groups.values()].map((list) => {
-    const open = list.filter((i) => i.phase !== 'done');
-    const done = list.filter((i) => i.phase === 'done');
+function renderSidebar(items: ItemView[], parked: ParkedView[]): HTMLElement {
+  const groups = new Map<string, { repo: string; items: ItemView[]; parked: ParkedView[] }>();
+  const group = (repo: string) => groups.get(norm(repo)) ?? groups.set(norm(repo), { repo, items: [], parked: [] }).get(norm(repo))!;
+  for (const i of items) group(i.repo).items.push(i);
+  for (const p of parked) group(p.repo).parked.push(p);
+  const body = [...groups.values()].map((g) => {
+    const open = g.items.filter((i) => i.phase !== 'done');
+    const done = g.items.filter((i) => i.phase === 'done');
     return h(
       'section.item-group',
       {},
-      h('h4', { title: list[0].repo }, h('span', { text: base(list[0].repo) }), h('span.muted', { text: ` · ${open.length} open` })),
+      h('h4', { title: g.repo }, h('span', { text: base(g.repo) }), h('span.muted', { text: ` · ${open.length} open` }), g.parked.length ? h('span.parked-count', { text: ` · ${g.parked.length} parked` }) : null),
       open.map((i) => renderItem(i, items)),
       // Done ones stay in sight, dimmed, until I archive them.
       done.map((i) => renderItem(i, items)),
+      renderParked(g.repo, g.parked),
     );
   });
   return h(
@@ -145,11 +148,52 @@ function renderSidebar(items: ItemView[]): HTMLElement {
       h('span.spacer'),
       h('button.mini', { text: '+ new', title: 'New work item (Ctrl+Shift+N)', onclick: () => intakeDialog() }),
     ),
-    items.length === 0
+    items.length === 0 && parked.length === 0
       ? h('p.muted.small', { text: 'No work items. Every .work/<KEY>/ folder in your projects shows up here by itself, whoever made it. Sessions don’t need one.' })
       : null,
     body,
   );
+}
+
+/** Repos whose parked list I unfolded: kept across re-renders of the board. */
+const parkedOpen = new Set<string>();
+
+/**
+ * Archived items with work left stay in sight: one line naming them, unfolded a row each with
+ * where it stopped, to bring it back or call it done.
+ */
+function renderParked(repo: string, parked: ParkedView[]): HTMLElement | null {
+  if (parked.length === 0) return null;
+  const keys = parked.map((p) => p.key).join(', ');
+  const open = parkedOpen.has(norm(repo));
+  const el = h(
+    'details.parked',
+    { open: open ? '' : null },
+    h('summary', { title: 'Archived, but not done. Unfold to restore one or mark it done.' }, h('span.parked-label', { text: `⏸ ${parked.length} parked with work left` }), h('span.parked-keys', { text: keys })),
+    // Rows only when unfolded: a long archive costs one line on every board render.
+    (open ? parked : []).map((p) =>
+      h(
+        'div.parked-row',
+        { 'data-key': p.key },
+        h('div.parked-head', {}, h('span.key', { text: p.key }), h('span.title', { text: p.title, title: p.title })),
+        h(
+          'div.parked-meta',
+          {},
+          h('span', { text: `stopped in ${p.phase} · archived ${relTime(p.archivedAt)}`, title: `stopped in ${p.phase} · archived ${relTime(p.archivedAt)}` }),
+          h('button.mini.primary', { text: 'restore', title: 'Back on the board, where it stopped', onclick: stop(() => api.restore(p.id).then(() => toast(`${p.key} is back on the board.`))) }),
+          h('button.mini', { text: '✓ done', title: 'It is finished after all: marks it done and it stays in the archive', onclick: stop(() => api.parkedDone(p.id).then((ok) => ok && toast(`${p.key}: done.`))) }),
+        ),
+      ),
+    ),
+  );
+  el.addEventListener('toggle', () => {
+    const now = (el as HTMLDetailsElement).open;
+    if (now === open) return;
+    if (now) parkedOpen.add(norm(repo));
+    else parkedOpen.delete(norm(repo));
+    renderBoard();
+  });
+  return el;
 }
 
 const stop = (fn: () => unknown) => (e: MouseEvent) => {

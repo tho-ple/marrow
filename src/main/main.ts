@@ -624,6 +624,7 @@ function registerIpc(): void {
   handle('archive', (item: string) => store.archive(item));
   handle('cancel', (item: string, note?: string) => store.cancel(item, note));
   handle('restore', (item: string) => store.restore(item));
+  handle('parkedDone', (item: string) => store.parkedDone(item));
   handle('archiveView', () => store.archiveView());
   handle('detail', (item: string) => store.detail(item));
   handle('continueItem', (item: string) => {

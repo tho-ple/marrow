@@ -13,6 +13,11 @@ export interface ItemRef {
   /** Kept so the archive view can list items without reading them. */
   title: string;
   archivedAt: string | null;
+  /**
+   * Its step when it was archived. Not "done" means work is left: the board shows it as parked,
+   * still without opening the item. Missing in entries from before this was kept.
+   */
+  phase?: string;
 }
 
 export interface Registry {
@@ -34,8 +39,15 @@ export const archivedItems = (reg: Registry) => reg.items.filter((i) => i.archiv
 /** Archive is offered once the last phase is done (ATT-7). */
 export const canArchive = (phase: string) => phase === DONE;
 
-export function archive(reg: Registry, id: string, now: string, title?: string): Registry {
-  return { items: reg.items.map((i) => (refId(i) === id ? { ...i, archivedAt: now, title: title ?? i.title } : i)) };
+export function archive(reg: Registry, id: string, now: string, title?: string, phase?: string): Registry {
+  return { items: reg.items.map((i) => (refId(i) === id ? { ...i, archivedAt: now, title: title ?? i.title, ...(phase ? { phase } : {}) } : i)) };
+}
+
+/** Archived with work left: parked, not finished. */
+export const parkedItems = (reg: Registry) => archivedItems(reg).filter((i) => i.phase && normalizePhase(i.phase) !== DONE);
+
+export function setArchivedPhase(reg: Registry, id: string, phase: string): Registry {
+  return { items: reg.items.map((i) => (refId(i) === id ? { ...i, phase } : i)) };
 }
 
 export function restore(reg: Registry, id: string): Registry {

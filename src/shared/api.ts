@@ -202,6 +202,7 @@ export interface CockpitApi {
   archive(item: string): Promise<boolean>;
   cancel(item: string, note?: string): Promise<boolean>;
   restore(item: string): Promise<void>;
+  parkedDone(item: string): Promise<boolean>;
   archiveView(): Promise<ArchiveView>;
   detail(item: string): Promise<DetailView | null>;
   continueItem(item: string): Promise<TabInfo | null>;

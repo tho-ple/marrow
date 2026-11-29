@@ -476,13 +476,55 @@ describe('store', () => {
     await expect.poll(() => store.view(new Set()).items.map((i) => i.key).sort(), { timeout: 5000 }).toEqual(['SHOP-1', 'SHOP-7', 'SHOP-8']);
   });
 
+  it('keeps archived items with work left in sight as parked, until restored or marked done', async () => {
+    const data = tmp('park-data');
+    const repo = tmp('park-repo');
+    const w = (key: string, phase: string) => {
+      mkdirSync(path.join(repo, '.work', key), { recursive: true });
+      writeFileSync(path.join(repo, '.work', key, 'task.md'), `---\nkey: ${key}\ntitle: ${key} title\nphase: ${phase}\n---\n\n# Log\n`);
+    };
+    // Archived before the registry kept the step: read once from task.md.
+    w('OLD-1', 'build');
+    w('OLD-2', 'done');
+    writeFileSync(path.join(data, 'items.json'), JSON.stringify({ items: [
+      { key: 'OLD-1', repo, title: 'OLD-1 title', archivedAt: '2026-11-01T00:00:00Z' },
+      { key: 'OLD-2', repo, title: 'OLD-2 title', archivedAt: '2026-11-02T00:00:00Z' },
+    ] }));
+    const store = new Store(nodeFs, data, () => new Date(2026, 10, 29, 8, 0));
+    stores.push(store);
+    await store.load();
+    expect(store.view(new Set()).parked.map((p) => [p.key, p.phase])).toEqual([['OLD-1', 'work']]);
+    const reg = JSON.parse(readFileSync(path.join(data, 'items.json'), 'utf8'));
+    expect(reg.items.map((i: { key: string; phase: string }) => [i.key, i.phase])).toEqual([['OLD-1', 'work'], ['OLD-2', 'done']]);
+
+    // Cancelled in spec: parked. Archived once done: not.
+    await store.intake({ text: 'NEW-1 Not started', repo, branch: 'main', base: 'main' });
+    await store.intake({ text: 'NEW-2 Finished', repo, branch: 'main', base: 'main' });
+    const id = (k: string) => refIdOf(repo, k);
+    await store.cancel(id('NEW-1'));
+    await store.phaseDone(id('NEW-2'));
+    await store.phaseDone(id('NEW-2'));
+    await store.archive(id('NEW-2'));
+    expect(store.view(new Set()).parked.map((p) => [p.key, p.phase]).sort()).toEqual([['NEW-1', 'spec'], ['OLD-1', 'work']]);
+
+    // Done while parked: task.md says so, it stays archived and leaves the parked list.
+    expect(await store.parkedDone(id('OLD-1'))).toBe(true);
+    expect(readFileSync(path.join(repo, '.work', 'OLD-1', 'task.md'), 'utf8')).toMatch(/phase: done[\s\S]*2026-11-29 08:00 · work · done · while parked/);
+    expect(store.view(new Set()).items.map((i) => i.key)).toEqual([]);
+    // Restored: back on the board where it stopped.
+    await store.restore(id('NEW-1'));
+    const v = store.view(new Set());
+    expect(v.parked).toEqual([]);
+    expect(v.items.map((i) => [i.key, i.phase])).toEqual([['NEW-1', 'spec']]);
+  });
+
   it('ignores a workflow.yaml left in the data folder and writes none (DROP-1)', async () => {
     const data = tmp('wf');
     writeFileSync(path.join(data, 'workflow.yaml'), 'tracks:\n  solo:\n    phases:\n      - { id: one }\n');
     const store = new Store(nodeFs, data);
     stores.push(store);
     await store.load();
-    expect(Object.keys(store.view(new Set())).sort()).toEqual(['cards', 'items', 'needsMe']);
+    expect(Object.keys(store.view(new Set())).sort()).toEqual(['cards', 'items', 'needsMe', 'parked']);
     const fresh = tmp('wf-fresh');
     await new Store(nodeFs, fresh).load();
     expect(existsSync(path.join(fresh, 'workflow.yaml'))).toBe(false);
@@ -528,7 +570,7 @@ describe('cost grows with what is active', () => {
     for (let i = 0; i < active + archived; i++) {
       const key = `K-${i}`;
       const repo = `C:/repos/r${i % 7}`;
-      items.push({ key, repo, title: key, archivedAt: i < active ? null : '2026-01-01T00:00:00Z' });
+      items.push({ key, repo, title: key, archivedAt: i < active ? null : '2026-01-01T00:00:00Z', ...(i < active ? {} : { phase: i % 2 ? 'done' : 'work' }) });
       files.set(`${repo}/.work/${key}/task.md`, `---\nkey: ${key}\ntrack: feature\nphase: spec\n---\n`);
       files.set(`${repo}/.work/${key}/spec.md`, '# spec');
     }
@@ -554,6 +596,7 @@ describe('cost grows with what is active', () => {
     const itemWatches = small.watched.filter((w) => w.includes('/.work/'));
     expect(itemWatches).toHaveLength(20);
     expect(s1.view(new Set()).items).toHaveLength(20);
+    expect(s1.view(new Set()).parked).toHaveLength(250); // the archived ones with work left, from items.json alone
     expect(s1.view(new Set()).cards).toHaveLength(1); // the one live session
   });
 });

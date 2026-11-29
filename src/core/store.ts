@@ -25,7 +25,9 @@ import {
   guessItem,
   harmonize,
   looksRaw,
+  parkedItems,
   refId,
+  setArchivedPhase,
   sharing,
   within,
   type OpenItem,
@@ -97,9 +99,21 @@ export interface SessionCard {
   updatedAt: string;
 }
 
+/** An archived work item whose work isn't done: off the board, but still in sight. */
+export interface ParkedView {
+  id: string;
+  key: string;
+  title: string;
+  repo: string;
+  phase: string;
+  archivedAt: string;
+}
+
 export interface BoardView {
   cards: SessionCard[];
   items: ItemView[];
+  /** Archived with work left, last archived first. */
+  parked: ParkedView[];
   needsMe: number;
 }
 
@@ -181,6 +195,7 @@ export class Store {
     this.links = { ...emptyLinks(), ...(await this.readJson(this.p('links.json'), emptyLinks())) };
     this.placements = await this.readJson(this.p('board.json'), {});
     for (const ref of activeItems(this.registry)) await this.loadItem(ref);
+    await this.fillArchivedPhases();
     for (const name of await this.fs.readdir(this.sessionsDir)) {
       if (name.endsWith('.json')) await this.readSession(name, false);
     }
@@ -198,6 +213,22 @@ export class Store {
       hasHandoff: files.includes('handoff.md'),
     });
     if (this.stops.length > 0) this.watchItem(ref);
+  }
+
+  /**
+   * Archived entries from before the registry kept their step: read each one's task.md once and
+   * write the step into items.json, so later starts don't open archived items again.
+   */
+  private async fillArchivedPhases(): Promise<boolean> {
+    const missing = this.registry.items.filter((r) => r.archivedAt && !r.phase);
+    if (missing.length === 0) return false;
+    const mds = await Promise.all(missing.map((r) => this.fs.readFile(path.join(workDir(r), 'task.md'))));
+    missing.forEach((r, i) => {
+      const md = mds[i];
+      this.registry = setArchivedPhase(this.registry, refId(r), normalizePhase(md === null ? DONE : parseTask(md).front.phase));
+    });
+    await this.writeJson(this.p('items.json'), this.registry);
+    return true;
   }
 
   /**
@@ -298,6 +329,7 @@ export class Store {
       if (st) st.ref = ref;
       else await this.loadItem(ref);
     }
+    await this.fillArchivedPhases();
     return true;
   }
 
@@ -464,7 +496,10 @@ export class Store {
     cards.sort((a, b) => LANES.indexOf(a.lane) - LANES.indexOf(b.lane) || b.updatedAt.localeCompare(a.updatedAt) || a.session.name.localeCompare(b.session.name));
     // Open first, done last; within each the one touched last on top.
     items.sort((a, b) => Number(a.phase === DONE) - Number(b.phase === DONE) || b.updatedAt.localeCompare(a.updatedAt) || a.key.localeCompare(b.key));
-    return { cards, items, needsMe: cards.filter((c) => c.lane === 'needs-me').length };
+    const parked: ParkedView[] = parkedItems(this.registry)
+      .map((r) => ({ id: refId(r), key: r.key, title: r.title, repo: r.repo, phase: normalizePhase(r.phase), archivedAt: r.archivedAt! }))
+      .sort((a, b) => b.archivedAt.localeCompare(a.archivedAt) || a.key.localeCompare(b.key));
+    return { cards, items, parked, needsMe: cards.filter((c) => c.lane === 'needs-me').length };
   }
 
   /** Where an item's code changes happen: its own worktree, or its repo. */
@@ -636,7 +671,7 @@ export class Store {
   async archive(item: string): Promise<boolean> {
     const st = this.items.get(item);
     if (!st || !canArchive(st.front.phase)) return false;
-    this.registry = archiveRef(this.registry, item, this.now().toISOString(), st.front.title);
+    this.registry = archiveRef(this.registry, item, this.now().toISOString(), st.front.title, st.front.phase);
     await this.writeJson(this.p('items.json'), this.registry);
     this.items.delete(item);
     this.unwatchItem(item, st.ref);
@@ -649,7 +684,7 @@ export class Store {
     const st = this.items.get(item);
     if (!st) return false;
     await this.log(item, `${st.front.phase} · cancelled`, note);
-    this.registry = archiveRef(this.registry, item, this.now().toISOString(), st.front.title);
+    this.registry = archiveRef(this.registry, item, this.now().toISOString(), st.front.title, st.front.phase);
     await this.writeJson(this.p('items.json'), this.registry);
     this.items.delete(item);
     this.unwatchItem(item, st.ref);
@@ -663,6 +698,19 @@ export class Store {
     const ref = this.registry.items.find((i) => refId(i) === item);
     if (ref) await this.loadItem(ref);
     this.emit({ kind: 'changed' });
+  }
+
+  /** A parked item is finished after all: done in its task.md, and no longer parked. It stays archived. */
+  async parkedDone(item: string, note?: string): Promise<boolean> {
+    const ref = this.registry.items.find((i) => refId(i) === item && i.archivedAt);
+    if (!ref) return false;
+    const file = path.join(workDir(ref), 'task.md');
+    const md = await this.fs.readFile(file);
+    if (md !== null) await this.fs.writeFile(file, appendLog(setFront(md, { phase: DONE }), logLine(this.now(), 'work · done', note ?? 'while parked')));
+    this.registry = setArchivedPhase(this.registry, item, DONE);
+    await this.writeJson(this.p('items.json'), this.registry);
+    this.emit({ kind: 'changed' });
+    return true;
   }
 
   async archiveView(): Promise<ArchiveView> {

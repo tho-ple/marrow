@@ -132,3 +132,37 @@ test('dismissing the cancel confirm keeps the work item', async () => {
   await expect(page.locator('.modal')).toHaveCount(0);
   await expect(card(page, 'K-4')).toHaveCount(1);
 });
+
+test('archived items with work left stay in sight as parked: restore one, mark one done', async () => {
+  c = await launch({
+    items: [
+      { key: 'K-1', repo: 'shop', title: 'Open one', phase: 'work' },
+      { key: 'K-3', repo: 'shop', title: 'Bundle for a second machine', phase: 'build', archived: true },
+      { key: 'K-6', repo: 'shop', title: 'Commit fails on a staged deletion', phase: 'spec', archived: true },
+      { key: 'K-9', repo: 'shop', title: 'Finished long ago', phase: 'done', archived: true },
+    ],
+  });
+  const { page } = c;
+  const group = page.locator('.item-group');
+  await expect(group.locator('h4')).toHaveText('shop · 1 open · 2 parked');
+  // At a glance, folded: how many and which.
+  const parked = page.locator('details.parked');
+  await expect(parked.locator('summary')).toContainText('⏸ 2 parked with work left');
+  await expect(parked.locator('.parked-keys')).toHaveText(/^K-(3|6), K-(3|6)$/);
+  await expect(parked.locator('.parked-row')).toHaveCount(0);
+  await page.screenshot({ path: path.join('test-results', 'parked-folded.png') });
+
+  await parked.locator('summary').click();
+  await expect(parked.locator('.parked-row[data-key="K-6"] .parked-meta')).toContainText('stopped in spec');
+  await expect(parked.locator('.parked-row[data-key="K-3"] .parked-meta')).toContainText('stopped in work');
+  await page.screenshot({ path: path.join('test-results', 'parked-open.png') });
+
+  await parked.locator('.parked-row[data-key="K-6"] button', { hasText: 'restore' }).click();
+  await expect(card(page, 'K-6')).toBeVisible();
+  await expect(group.locator('h4')).toHaveText('shop · 2 open · 1 parked');
+  // Still unfolded after the board re-rendered.
+  await parked.locator('.parked-row[data-key="K-3"] button', { hasText: 'done' }).click();
+  await expect(page.locator('details.parked')).toHaveCount(0);
+  await expect(group.locator('h4')).toHaveText('shop · 2 open');
+  expect(readFileSync(path.join(c.projects, 'shop', '.work', 'K-3', 'task.md'), 'utf8')).toMatch(/phase: done[\s\S]*work · done · while parked/);
+});
