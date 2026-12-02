@@ -58,7 +58,8 @@ runs on it).
    code-signed yet, so Windows SmartScreen asks first: *More info → Run anyway*.
 4. Teach your Claude setup about Marrow: see [ONBOARDING.md](ONBOARDING.md).
 
-Uninstalling keeps your data folder (`%APPDATA%\cockpit`).
+Uninstalling removes Marrow's hook from Claude's settings and keeps your data folder
+(`%APPDATA%\cockpit`). Installing a newer version over it keeps everything.
 
 ## Run from source
 
