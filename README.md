@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tho-ple/cockpit/actions/workflows/ci.yml"><img src="https://github.com/tho-ple/cockpit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/tho-ple/marrow/actions/workflows/ci.yml"><img src="https://github.com/tho-ple/marrow/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-C85A32" alt="MIT license" /></a>
   <img src="https://img.shields.io/badge/platform-Windows-5C1A24" alt="Windows" />
 </p>
@@ -51,7 +51,7 @@ You need **Windows 10/11**, **Node.js 22+** and **[Claude Code](https://code.cla
 installed and signed in (`claude` on your PATH).
 
 ```sh
-git clone https://github.com/tho-ple/cockpit.git marrow
+git clone https://github.com/tho-ple/marrow.git
 cd marrow
 npm ci
 npm start

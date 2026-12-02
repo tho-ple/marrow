@@ -26,5 +26,5 @@ First version used day to day.
 - Workflows with checks the CLI verifies; spec-kit repos read from `specs/`.
 - Per-user Windows installer (`npm run installer`).
 
-[Unreleased]: https://github.com/tho-ple/cockpit/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/tho-ple/cockpit/releases/tag/v0.1.0
+[Unreleased]: https://github.com/tho-ple/marrow/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/tho-ple/marrow/releases/tag/v0.1.0

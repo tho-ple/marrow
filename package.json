@@ -6,13 +6,13 @@
   "description": "Agentic coding terminal: a canvas for reviewing what a spec-driven agent writes",
   "license": "MIT",
   "author": "octacle",
-  "homepage": "https://github.com/tho-ple/cockpit#readme",
+  "homepage": "https://github.com/tho-ple/marrow#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tho-ple/cockpit.git"
+    "url": "git+https://github.com/tho-ple/marrow.git"
   },
   "bugs": {
-    "url": "https://github.com/tho-ple/cockpit/issues"
+    "url": "https://github.com/tho-ple/marrow/issues"
   },
   "keywords": [
     "claude",
