@@ -15,6 +15,8 @@ execFileSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: tool, stdio: 'inhe
 const { build, Platform } = createRequire(path.join(tool, 'package.json'))('electron-builder');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const stage = path.join(root, 'release', 'app');
+// Electron fetches its binary on first use, not on `npm ci`: ask for it so a fresh checkout (CI) has dist/.
+createRequire(path.join(root, 'package.json'))('electron');
 
 execFileSync(process.execPath, ['build.mjs'], { cwd: root, stdio: 'inherit' });
 
