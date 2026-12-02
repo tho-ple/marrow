@@ -147,9 +147,25 @@ test('the new spec dialog: clicked fields take the typing and the paste, and the
   await page.keyboard.type('Line one');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Line two');
-  await c.app.evaluate(({ clipboard }) => clipboard.writeText(' and pasted'));
-  await page.keyboard.press('Control+V');
-  await expect(page.locator('textarea.intake-text')).toHaveValue('Line one\nLine two and pasted');
+  // A real paste needs the real clipboard: what was on it goes back right after.
+  await c.app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    // Every format, copied out: an item that read() returns can't be written back as it is.
+    const items = await clipboard.read();
+    (globalThis as any).savedClipboard = await Promise.all(
+      items.map(async (it) => new ClipboardItem(Object.fromEntries(await Promise.all(it.types.map(async (t) => [t, await it.getType(t)] as const))))),
+    );
+    await clipboard.writeText(' and pasted');
+  });
+  try {
+    await page.keyboard.press('Control+V');
+    await expect(page.locator('textarea.intake-text')).toHaveValue('Line one\nLine two and pasted');
+  } finally {
+    await c.app.evaluate(async ({ clipboard }) => {
+      const saved = (globalThis as any).savedClipboard;
+      if (saved?.length) await clipboard.write(saved);
+      else clipboard.clear();
+    });
+  }
   await expect(page.locator('.intake input[placeholder^="Folder"]')).toHaveValue('');
   await page.click('.intake input[placeholder^="Title"]');
   await page.keyboard.type('Typed title');

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Before a push: the full suite (typecheck, unit, every e2e test). E2E windows run in the
+# background, so you can keep working. Skipped when the push changes only docs and repo files
+# the app isn't built from. Skip it once: git push --no-verify
+
+zero=0000000000000000000000000000000000000000
+changed=""
+while read -r _lref lsha _rref rsha; do
+  [ "$lsha" = "$zero" ] && continue                      # deleting a branch
+  if [ "$rsha" != "$zero" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    range="$rsha..$lsha"
+  else                                                   # new branch, or remote moved on
+    base=$(git merge-base "$lsha" origin/main 2>/dev/null)
+    range="${base:+$base..}$lsha"
+  fi
+  changed="$changed
+$(git diff --name-only $range 2>/dev/null)"
+done
+
+# Keep in step with paths-ignore in .github/workflows/ci.yml.
+relevant=$(printf '%s\n' "$changed" | grep -v '^$' | grep -vE '^(README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|ONBOARDING)\.md$|^LICENSE$|^docs/|^\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|dependabot\.yml$)')
+if [ -z "$relevant" ]; then
+  echo "pre-push: nothing the app is built from changed, skipping the test suite."
+  exit 0
+fi
+
+echo "pre-push: running the full test suite (about 8 min, windows stay in the background)."
+echo "pre-push: skip once with git push --no-verify"
+npm run --silent test:all || {
+  echo "pre-push: tests failed, push stopped. See the output above."
+  exit 1
+}

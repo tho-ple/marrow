@@ -79,6 +79,17 @@ const brand = { background: brandTheme.background, foreground: brandTheme.foregr
 const dataDir = process.env.COCKPIT_DATA ?? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'cockpit');
 app.setPath('userData', path.join(dataDir, 'electron'));
 const testMode = !!process.env.COCKPIT_DATA;
+/**
+ * E2E-BG: an e2e run's window works in the background so the PC stays usable: it never takes
+ * focus, can't be seen or clicked, has no taskbar button, and renders at 100% whatever the display
+ * scaling. Playwright drives the page itself, so none of that changes what the tests see.
+ */
+const background = !!process.env.COCKPIT_E2E_BACKGROUND;
+if (background) {
+  // A window nobody sees must still paint and run timers at full speed.
+  for (const s of ['disable-renderer-backgrounding', 'disable-background-timer-throttling', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(s);
+  app.commandLine.appendSwitch('force-device-scale-factor', '1');
+}
 
 // ---------- no data leaves my PC ----------
 
@@ -88,7 +99,8 @@ for (const s of ['disable-background-networking', 'disable-component-update', 'd
 }
 // Test runs route all Chromium traffic to a local recorder, so a slip would be seen (T35).
 if (process.env.COCKPIT_TEST_PROXY) app.commandLine.appendSwitch('proxy-server', process.env.COCKPIT_TEST_PROXY);
-app.commandLine.appendSwitch('disable-features', 'SpellcheckService,AutofillServerCommunication,OptimizationHints,MediaRouter,Translate');
+// One list: a second disable-features switch would replace this one.
+app.commandLine.appendSwitch('disable-features', `SpellcheckService,AutofillServerCommunication,OptimizationHints,MediaRouter,Translate${background ? ',CalculateNativeWinOcclusion' : ''}`);
 
 const blockedLog = path.join(dataDir, 'blocked-requests.log');
 function guardNetwork(): void {
@@ -127,6 +139,7 @@ let quitting = false;
 function showWindow(): void {
   if (!win) return;
   if (win.isMinimized()) win.restore();
+  if (background) return win.showInactive();
   win.show();
   win.focus();
 }
@@ -148,7 +161,7 @@ function createWindow(): void {
     // CHROME-1 / D4: no native title bar; the top bar is the title bar, Windows' own buttons stay.
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: brand.background, symbolColor: brand.foreground, height: Math.round(BAR * windowState.zoom) },
-    show: shown,
+    show: shown && !background,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -158,6 +171,12 @@ function createWindow(): void {
       zoomFactor: windowState.zoom,
     },
   });
+  if (background) {
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    win.setSkipTaskbar(true);
+    if (shown) win.showInactive();
+  }
   keepWindowState(win, shown, opening);
   watchRenderer(win);
   const wc = win.webContents;
