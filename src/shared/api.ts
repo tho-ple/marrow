@@ -40,7 +40,7 @@ export type ChatBlock =
   | { type: 'thinking'; text: string }
   | { type: 'tool'; id: string; name: string; input: Record<string, unknown> };
 
-export type PermissionMode = 'default' | 'acceptEdits' | 'plan';
+export type PermissionMode = 'auto' | 'default' | 'acceptEdits' | 'plan';
 
 /** CHAT-1: what happens in a chat session, in order. Main keeps the log, so a reload can replay it. */
 export type ChatEvent =
@@ -171,6 +171,8 @@ export interface Settings {
   wipLimit: number;
   /** CHAT-1: how Claude sessions open: as a chat (default) or as a terminal. */
   sessionUi?: 'chat' | 'terminal';
+  /** The permission mode new Claude sessions start in; left out: auto. */
+  startMode?: PermissionMode;
 }
 
 /** IDE-5: a spec-kit feature folder that isn't an item yet. */

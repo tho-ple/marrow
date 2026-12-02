@@ -42,7 +42,9 @@ test('a spec’s session is a chat: first prompt, permission, question, edits, m
   await page.locator('.draft .composer-input').press('Enter');
   await expect(page.locator('.chat:not(.hidden)')).toBeVisible();
   const tab = await view(page);
-  await waitForText(page, tab, 'stub got: Make the export stream (mode default)');
+  // AUTO-1: sessions start in auto unless I chose otherwise.
+  await waitForText(page, tab, 'stub got: Make the export stream (mode auto)');
+  await expect(page.locator('.chat:not(.hidden) .composer-pill:not(.ghost)')).toHaveText('Auto');
   await expect(page.locator('.center')).not.toHaveClass(/drafting/);
   expect(c.prompts().map((p) => [p.prompt, p.ticket])).toEqual([['Make the export stream', 'SHOP-2']]);
   // The session belongs to the spec, in the explorer and the sessions strip.
@@ -85,6 +87,8 @@ test('a spec’s session is a chat: first prompt, permission, question, edits, m
   await expect(page.locator('.doctab.active')).toHaveText(/Changes/);
 
   // The permission mode is one pill; Shift+Tab switches it as in the terminal.
+  await page.locator('.chat:not(.hidden) .composer-pill:not(.ghost)').click();
+  await expect(page.locator('.chat:not(.hidden) .composer-pill:not(.ghost)')).toHaveText('Ask first');
   await page.locator('.chat:not(.hidden) .composer-pill:not(.ghost)').click();
   await expect(page.locator('.chat:not(.hidden) .composer-pill:not(.ghost)')).toHaveText('Accept edits');
   await say(page, 'go on');

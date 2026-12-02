@@ -346,6 +346,8 @@ export class Chat {
           this.sessionId = m.session_id;
           if (first || this.log.every((e) => e.t !== 'init')) this.status('SessionStart');
           for (const [ev, extra] of this.early.splice(0)) this.status(ev, extra);
+          // The mode Claude really started in: auto may not be available to everyone.
+          if (['auto', 'default', 'acceptEdits', 'plan'].includes(m.permissionMode)) this.push({ t: 'mode', mode: m.permissionMode });
           this.push({ t: 'init', sessionId: m.session_id, commands: [...new Set([...(m.slash_commands ?? []), ...(m.skills ?? [])])], model: m.model ?? '', cwd: m.cwd ?? this.cwd });
         } else if (m.type === 'stream_event') {
           const e = m.event;

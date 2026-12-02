@@ -1098,3 +1098,4 @@ details.dfile > summary .dviewed { gap: 5px; font-size: var(--fs-xs); color: var
 .said ul { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
 .said li { display: flex; gap: 10px; font-size: var(--fs-base); }
 .said-who { flex: none; width: 52px; color: var(--muted); }
+.mode-dot.m-auto { background: var(--s-ready); }

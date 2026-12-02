@@ -10,7 +10,11 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-const args = process.argv.slice(2);
+const all = process.argv.slice(2);
+// The mode Marrow starts it in; logged, not part of the prompt.
+const modeAt = all.indexOf('--permission-mode');
+const startMode = modeAt >= 0 ? all[modeAt + 1] : null;
+const args = modeAt >= 0 ? all.filter((_a, i) => i !== modeAt && i !== modeAt + 1) : all;
 if (args[0] === '-p') {
   // Flags and their values aside (--tools ""), no prompt argument means it comes on stdin.
   if (args.length === 1 || args[1].startsWith('--')) {
@@ -40,7 +44,7 @@ function log(prompt) {
   if (!process.env.COCKPIT_STUB_LOG) return;
   appendFileSync(
     process.env.COCKPIT_STUB_LOG,
-    JSON.stringify({ session: id, prompt, cwd, ticket: process.env.COCKPIT_TICKET ?? null, phase: process.env.COCKPIT_PHASE ?? null, tab: process.env.COCKPIT_TAB ?? null }) + '\n',
+    JSON.stringify({ session: id, prompt, cwd, ticket: process.env.COCKPIT_TICKET ?? null, phase: process.env.COCKPIT_PHASE ?? null, tab: process.env.COCKPIT_TAB ?? null, mode: startMode }) + '\n',
   );
 }
 

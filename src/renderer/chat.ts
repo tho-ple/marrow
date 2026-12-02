@@ -46,6 +46,7 @@ const MODES: Array<{ mode: PermissionMode; label: string; title: string }> = [
   { mode: 'default', label: 'Ask first', title: 'Claude asks before it edits files or runs commands' },
   { mode: 'acceptEdits', label: 'Accept edits', title: 'Claude edits files without asking; commands still ask' },
   { mode: 'plan', label: 'Plan', title: 'Claude plans and changes nothing until you approve the plan' },
+  { mode: 'auto', label: 'Auto', title: 'Claude checks each step itself and asks only when it is unsure' },
 ];
 
 export interface Composer {

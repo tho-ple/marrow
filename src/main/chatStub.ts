@@ -74,7 +74,7 @@ export const stubQuery: QueryFn = ({ prompt, options }) => {
   }
 
   async function* run(): AsyncGenerator<any> {
-    yield { type: 'system', subtype: 'init', session_id: session, slash_commands: ['compact', 'clear'], skills: ['spec', 'build', 'continue', 'handoff'], model: 'stub', cwd: options.cwd };
+    yield { type: 'system', subtype: 'init', session_id: session, slash_commands: ['compact', 'clear'], skills: ['spec', 'build', 'continue', 'handoff'], model: 'stub', cwd: options.cwd, permissionMode: mode };
     for await (const m of prompt) {
       interrupted = false;
       yield* turn(String(m.message.content));

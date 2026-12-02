@@ -563,7 +563,7 @@ test('find in a chat: from the composer, as it streams, into a folded tool call;
   await expect(page.locator('.tool.open .dl.del')).toBeVisible();
   await shot(page, 'find-chat');
   // More arrives while the bar is open.
-  await page.locator('.find-q').fill('mode default');
+  await page.locator('.find-q').fill('mode auto');
   await expect(page.locator('.find-n')).toHaveText('No matches');
   await page.evaluate((t) => (window as any).cockpit.chatSend(t, 'go on'), tab);
   await expect(page.locator('.find-n')).toHaveText('1 of 1');

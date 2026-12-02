@@ -466,7 +466,7 @@ function openChat(o: OpenClaude, focus = true): TabInfo {
   );
   const entry = { chat, title, item: o.item ?? null };
   chats.set(tab, entry);
-  void chat.start(prompt, 'default').catch((e) => send({ kind: 'toast', text: `Could not start claude: ${(e as Error).message}` }));
+  void chat.start(prompt, startMode()).catch((e) => send({ kind: 'toast', text: `Could not start claude: ${(e as Error).message}` }));
   const info = chatInfo(entry);
   send({ kind: 'tab-opened', info, focus });
   pushBoard();
@@ -536,10 +536,14 @@ function onPtyExit(p: Pty, code: number): void {
   }, 1500);
 }
 
+/** AUTO-1: auto unless I chose otherwise. Claude falls back to asking where auto isn't available. */
+const startMode = (): PermissionMode => settings.startMode ?? 'auto';
+
 function openClaude(o: OpenClaude, focus = true): TabInfo {
   if (wantsChat(o)) return openChat(o, focus);
   const { file, pre } = claudeCommand();
-  const args = [...pre, ...(o.args ?? [])];
+  // The CLI calls asking "manual".
+  const args = [...pre, '--permission-mode', startMode() === 'default' ? 'manual' : startMode(), ...(o.args ?? [])];
   const prompt = o.prompt?.trim();
   const inline = prompt && !/\n/.test(prompt) && prompt.length < 400;
   if (inline) args.push(prompt);

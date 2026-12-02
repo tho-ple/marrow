@@ -1,5 +1,5 @@
 import type { ItemView } from '../core/store';
-import type { ProjectFolder } from '../shared/api';
+import type { ProjectFolder, Settings } from '../shared/api';
 import { actions } from './actions';
 import { api, dot, h, relTime } from './dom';
 import { loadDraft, saveDraft } from './drafts';
@@ -463,6 +463,8 @@ export async function settingsDialog(): Promise<void> {
   const wip = h('input', { type: 'number', min: 1, max: 20, value: s.wipLimit ?? 3 }) as HTMLInputElement;
   const ui = h('select', {}, h('option', { value: 'chat', text: 'Chat (like t3code)' }), h('option', { value: 'terminal', text: 'Terminal (Claude Code’s own screen)' })) as HTMLSelectElement;
   ui.value = s.sessionUi ?? 'chat';
+  const mode = h('select', {}, h('option', { value: 'auto', text: 'Auto: Claude asks only when unsure' }), h('option', { value: 'default', text: 'Ask first' }), h('option', { value: 'acceptEdits', text: 'Accept edits' }), h('option', { value: 'plan', text: 'Plan' })) as HTMLSelectElement;
+  mode.value = s.startMode ?? 'auto';
   const found = h('span.muted.small');
   void api.editorName().then((n) => (found.textContent = n ? `Code links open in: ${n}` : 'No Rider found: set the editor (e.g. the path to rider64.exe or code).'));
   const body = h(
@@ -472,8 +474,9 @@ export async function settingsDialog(): Promise<void> {
     h('label.check', {}, notify, ' Windows notification when a session needs input'),
     h('label', {}, 'Editor for code links (rider64.exe, code, …)', editor, found),
     h('label', {}, 'Work in progress limit (specs and sessions asking or working)', wip),
+    h('label', {}, 'New Claude sessions start in', mode, h('span.muted.small', { text: 'Auto: a check by Claude lets safe steps through and asks you about the rest. Where your plan has no auto mode, Claude asks first.' })),
     h('label', {}, 'New Claude sessions open as', ui, h('span.muted.small', { text: 'A chat can always go on in a terminal, with the same session.' })),
-    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim(), wipLimit: Math.max(1, Number(wip.value) || 3), sessionUi: ui.value as 'chat' | 'terminal' }), (state.wipLimit = Math.max(1, Number(wip.value) || 3)), void actions.refreshBoard(), close()) })),
+    h('div.actions', {}, h('span.spacer'), h('button.primary', { text: 'Save', onclick: async () => (await api.setSettings({ projectsRoot: root.value.trim(), notify: notify.checked, editor: editor.value.trim(), wipLimit: Math.max(1, Number(wip.value) || 3), sessionUi: ui.value as 'chat' | 'terminal', startMode: mode.value as Settings['startMode'] }), (state.wipLimit = Math.max(1, Number(wip.value) || 3)), void actions.refreshBoard(), close()) })),
   );
   const close = modal('Settings', body);
 }
