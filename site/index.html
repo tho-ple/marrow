@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marrow: a desktop workbench for spec-driven work with Claude Code</title>
+<meta name="description" content="Marrow keeps what a coding agent writes (specs, designs, tasks, diffs, sessions) in one window, so you see in three seconds where work stands. Windows, MIT, nothing leaves your PC.">
+<meta property="og:title" content="Marrow">
+<meta property="og:description" content="A desktop workbench for spec-driven work with Claude Code. The spec is the solution. The code is an artifact.">
+<meta property="og:image" content="https://tho-ple.github.io/marrow/screenshot.png">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#141011">
+<link rel="icon" href="icons/marrow-32.png" sizes="32x32">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+@font-face { font-family: 'Inter'; font-weight: 100 900; font-display: swap; src: url(fonts/inter-latin.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 100 900; font-display: swap; src: url(fonts/jetbrains-mono-latin.woff2) format('woff2'); }
+:root {
+  --burgundy: #5c1a24; --terracotta: #c85a32; --terracotta-hover: #d96b43; --bone: #f4ede4;
+  --canvas: #141011; --panel: #1d1718; --elevated: #282022; --border: #3a2d30;
+  --text: #f4ede4; --text-2: #c7bdb5; --muted: #9e9189; --sage: #6b9e78;
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--canvas); color-scheme: dark; }
+body { margin: 0; font: 16px/1.6 var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+a { color: var(--terracotta); text-decoration: none; }
+a:hover { color: var(--terracotta-hover); text-decoration: underline; }
+a:focus-visible, .btn:focus-visible { outline: 2px solid var(--terracotta); outline-offset: 2px; }
+code, pre { font-family: var(--mono); font-size: 0.875em; }
+code { background: var(--elevated); border: 1px solid var(--border); border-radius: 4px; padding: 0.05em 0.35em; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+header.top { border-bottom: 1px solid var(--border); }
+header.top .wrap { display: flex; align-items: center; gap: 12px; height: 56px; }
+header.top .name { font-weight: 600; letter-spacing: 0.01em; color: var(--text); }
+header.top nav { margin-left: auto; display: flex; gap: 24px; font-size: 14px; }
+header.top nav a { color: var(--muted); }
+header.top nav a:hover { color: var(--text); text-decoration: none; }
+
+.hero { padding: 88px 0 56px; text-align: center; }
+.hero img.mark { width: 64px; height: 64px; }
+.eyebrow { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 20px 0 12px; }
+.hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.1; letter-spacing: -0.02em; margin: 0 auto; max-width: 18ch; font-weight: 650; }
+.hero p.lede { font-size: 19px; color: var(--text-2); max-width: 46ch; margin: 20px auto 0; }
+.actions { display: flex; gap: 12px; justify-content: center; margin-top: 32px; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 10px 18px; border-radius: 4px; font-weight: 550; font-size: 15px; }
+.btn.primary { background: var(--terracotta); color: var(--bone); }
+.btn.primary:hover { background: var(--terracotta-hover); text-decoration: none; color: var(--bone); }
+.btn.secondary { background: var(--elevated); color: var(--text); border: 1px solid var(--burgundy); }
+.btn.secondary:hover { border-color: var(--terracotta); text-decoration: none; color: var(--text); }
+.meta { margin-top: 16px; font-size: 13px; color: var(--muted); }
+
+.shot { margin: 24px auto 0; border: 1px solid var(--border); border-top: 1px solid var(--terracotta); border-radius: 6px; overflow: hidden; box-shadow: 0 24px 80px rgba(0,0,0,0.5); }
+.shot img { display: block; width: 100%; height: auto; }
+
+section { padding: 72px 0; border-top: 1px solid var(--border); }
+section h2 { font-size: 28px; letter-spacing: -0.01em; margin: 0 0 8px; font-weight: 650; }
+section .sub { color: var(--text-2); margin: 0 0 36px; max-width: 60ch; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 20px 22px; }
+.card h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.card p { margin: 0; color: var(--text-2); font-size: 15px; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
+@media (max-width: 820px) { .split { grid-template-columns: 1fr; gap: 24px; } header.top nav { display: none; } }
+ul.checks { list-style: none; padding: 0; margin: 0; }
+ul.checks li { padding: 10px 0 10px 28px; border-bottom: 1px solid var(--border); position: relative; color: var(--text-2); }
+ul.checks li:last-child { border-bottom: 0; }
+ul.checks li::before { content: ''; position: absolute; left: 4px; top: 18px; width: 8px; height: 8px; border-radius: 50%; background: var(--sage); }
+
+pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 18px 20px; overflow-x: auto; line-height: 1.5; color: var(--text-2); margin: 0; }
+pre .c { color: var(--muted); }
+ol.steps { padding-left: 20px; margin: 0; }
+ol.steps li { margin-bottom: 12px; color: var(--text-2); }
+ol.steps li strong { color: var(--text); }
+.label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 12px; }
+
+footer { border-top: 1px solid var(--border); padding: 32px 0 48px; color: var(--muted); font-size: 13px; }
+footer .wrap { display: flex; gap: 24px; flex-wrap: wrap; justify-content: space-between; }
+footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <img src="logo.svg" width="24" height="24" alt="">
+    <span class="name">Marrow</span>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/tho-ple/marrow">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <img class="mark" src="logo.svg" alt="Marrow logo">
+    <p class="eyebrow">For Claude Code · Windows · MIT</p>
+    <h1>The spec is the solution. The code is an artifact.</h1>
+    <p class="lede">Marrow is a desktop workbench for spec-driven work with Claude Code. Everything the agent writes stays in one window, so you see in three seconds where work stands.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/tho-ple/marrow/releases">Download for Windows</a>
+      <a class="btn secondary" href="https://github.com/tho-ple/marrow">View on GitHub</a>
+    </div>
+    <p class="meta">Free and open source. Needs Claude Code and Node.js.</p>
+    <div class="shot">
+      <img src="screenshot.png" width="1440" height="900" alt="Marrow showing a spec, the files the agent wrote for it, and the overview of open work">
+    </div>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>Review what the agent writes, in one place</h2>
+      <p class="sub">Coding agents write specs, designs, task lists, diffs and logs. In a terminal it scrolls past. Marrow keeps it with the work it belongs to: glance first, drill down only where it matters.</p>
+      <div class="grid">
+        <div class="card"><h3>Spec first</h3><p>Each piece of work is a folder <code>.work/&lt;KEY&gt;/</code> in your repo. <code>ticket.md</code> goes in, <code>spec.md</code> is the agreed target. After that the agent works the way it likes.</p></div>
+        <div class="card"><h3>Status from the agent's own files</h3><p>Every md file the agent writes (<code>design.md</code>, <code>tasks.md</code>, <code>verify.md</code>) shows up as a step, oldest first. No enforced phases.</p></div>
+        <div class="card"><h3>Review in place</h3><p>Read docs and diffs, comment on a line, and the comment reaches the agent as a prompt. Marrow proposes commits from uncommitted changes; you choose.</p></div>
+        <div class="card"><h3>Sessions next to the spec</h3><p>Claude chat sessions and real terminals (Claude Code CLI, shells) live with the spec they belong to. History, search and resume later.</p></div>
+        <div class="card"><h3>Safety you can see</h3><p>Risky tool calls, like reading <code>.env</code>, keys or tokens, and secrets in a commit are flagged before they happen.</p></div>
+        <div class="card"><h3>Works with spec-kit</h3><p>Repos that use GitHub's <a href="https://github.com/github/spec-kit">spec-kit</a> layout (<code>specs/</code>) are read as they are.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap split">
+      <div>
+        <h2>Nothing leaves your PC</h2>
+        <p class="sub">The only traffic is Claude's own model calls. Everything else stays local, and the code that enforces it is short enough to read: <a href="https://github.com/tho-ple/marrow/blob/main/src/core/privacy.ts"><code>privacy.ts</code></a> and <a href="https://github.com/tho-ple/marrow/blob/main/src/core/network.ts"><code>network.ts</code></a>.</p>
+      </div>
+      <ul class="checks">
+        <li>Claude Code telemetry, error reporting and non-essential traffic are off for every session Marrow starts.</li>
+        <li>OpenTelemetry export can't be switched on through Marrow.</li>
+        <li>The window can't load remote content.</li>
+        <li><code>file://host/…</code> links are blocked, so no NTLM hash leaks over SMB.</li>
+        <li>No updater, no analytics.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap split">
+      <div>
+        <h2>Install</h2>
+        <p class="sub">Windows 10 or 11, <a href="https://code.claude.com">Claude Code</a> installed and signed in (<code>claude</code> on your PATH), and Node.js on your PATH.</p>
+        <ol class="steps">
+          <li><strong>Download</strong> <code>Marrow-Setup-&lt;version&gt;.exe</code> from <a href="https://github.com/tho-ple/marrow/releases">Releases</a>.</li>
+          <li><strong>Optionally verify</strong> it against <code>SHA256SUMS.txt</code> with <code>certutil -hashfile … SHA256</code>.</li>
+          <li><strong>Run it.</strong> It installs for your user, no admin rights. It isn't code-signed yet, so SmartScreen asks: <em>More info → Run anyway</em>.</li>
+          <li><strong>Teach Claude about Marrow</strong> with <a href="https://github.com/tho-ple/marrow/blob/main/ONBOARDING.md">ONBOARDING.md</a>: one import line in <code>~/.claude/CLAUDE.md</code> and the <code>/spec</code> skill.</li>
+        </ol>
+      </div>
+      <div>
+        <p class="label">Or run from source (Node.js 22+)</p>
+<pre>git clone https://github.com/tho-ple/marrow.git
+cd marrow
+npm ci
+npm start</pre>
+        <p class="label" style="margin-top:28px">How it fits together</p>
+<pre><span class="c">your repo/.work/SHOP-7/</span>
+  ticket.md   ──▶ Input lane
+  spec.md     ◀── /spec
+  design.md, tasks.md, …  ◀── the agent
+  verify.md   ◀── checks you add, it ticks
+<span class="c">Claude Code hook events ──▶ timeline</span></pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Marrow is MIT licensed. Early and opinionated; Windows is the only tested platform.</span>
+    <span>
+      <a href="https://github.com/tho-ple/marrow/blob/main/CHANGELOG.md">Changelog</a> ·
+      <a href="https://github.com/tho-ple/marrow/issues">Issues</a> ·
+      Not affiliated with or endorsed by Anthropic.
+    </span>
+  </div>
+</footer>
+
+</body>
+</html>

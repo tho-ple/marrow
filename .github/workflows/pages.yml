@@ -1,0 +1,51 @@
+name: Pages
+
+# Publishes site/ to https://tho-ple.github.io/marrow/. The logo, icons, screenshot and fonts (from npm) are
+# copied from where the app keeps them, so the site never holds its own stale copies.
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - assets/brand/**
+      - docs/screenshot.png
+      - package-lock.json
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # Only for the font files; --ignore-scripts skips Electron's binary download.
+      - run: npm ci --ignore-scripts
+      - name: Assemble site
+        run: |
+          mkdir -p _site/fonts _site/icons
+          cp site/index.html _site/
+          cp assets/brand/logo.svg _site/
+          cp assets/brand/icons/marrow-32.png _site/icons/
+          cp docs/screenshot.png _site/
+          cp node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2 _site/fonts/inter-latin.woff2
+          cp node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2 _site/fonts/jetbrains-mono-latin.woff2
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+      - id: deployment
+        uses: actions/deploy-pages@v4
