@@ -8,3 +8,5 @@ playwright-report/
 cockpit-*.zip
 # what `npm run installer` writes
 release/
+# the brand kit as delivered; assets/brand/ is what the app uses
+marrow-brand-kit-*.zip

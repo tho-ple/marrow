@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to Marrow. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- Open-source groundwork: README, MIT license, contributing guide, security policy, code of
+  conduct, CI on Windows, issue and PR templates, `npm run screenshot`.
+- New Claude sessions start in auto mode by default.
+
+## [0.1.0] - 2026-12-01
+
+First version used day to day.
+
+### Added
+- Specs as `.work/<KEY>/` folders: Input lane, glance, artifacts in the order the agent wrote them.
+- Claude chat sessions (Agent SDK) and terminals (Claude Code CLI, shells) next to their spec;
+  history, resume and search.
+- Review: docs and diffs with line comments that reach the agent as a prompt; commits proposed
+  from uncommitted changes, chosen by you; undo.
+- Safety: risk warnings for tool calls, secret check before commits, crash log.
+- Privacy: telemetry and non-essential traffic off for every session; no remote content, no SMB
+  links, no updater.
+- Workflows with checks the CLI verifies; spec-kit repos read from `specs/`.
+- Per-user Windows installer (`npm run installer`).
+
+[Unreleased]: https://github.com/tho-ple/cockpit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/tho-ple/cockpit/releases/tag/v0.1.0

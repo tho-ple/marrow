@@ -4,6 +4,27 @@
   "version": "0.1.0",
   "private": true,
   "description": "Agentic coding terminal: a canvas for reviewing what a spec-driven agent writes",
+  "license": "MIT",
+  "author": "octacle",
+  "homepage": "https://github.com/tho-ple/cockpit#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tho-ple/cockpit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tho-ple/cockpit/issues"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "coding-agent",
+    "spec-driven",
+    "electron",
+    "developer-tools"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "main": "dist/main.js",
   "scripts": {
     "build": "node build.mjs",
@@ -13,7 +34,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node build.mjs && playwright test",
-    "test:all": "tsc --noEmit && vitest run && node build.mjs && playwright test"
+    "test:all": "tsc --noEmit && vitest run && node build.mjs && playwright test",
+    "screenshot": "node build.mjs && playwright test --config scripts/screenshot.config.ts"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",

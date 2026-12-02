@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Marrow doesn't work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a spec …
+        2. Click …
+  - type: input
+    id: version
+    attributes:
+      label: Marrow version or commit
+      placeholder: 0.1.0 / fb4ee3b
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Windows version and Claude Code version
+      placeholder: Windows 11 24H2, Claude Code 2.x
+  - type: textarea
+    id: log
+    attributes:
+      label: Crash log
+      description: If Marrow crashed, the newest lines of `%APPDATA%\cockpit\crash.log`. Check it for paths or names you don't want to share.
+      render: text
