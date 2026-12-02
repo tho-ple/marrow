@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseDiff, untrackedFile, type DiffFile } from './diff';
@@ -237,7 +237,19 @@ export async function worktrees(repo: string): Promise<string[]> {
     .split(/\r?\n/)
     .filter((l) => l.startsWith('worktree '))
     .map((l) => path.resolve(l.slice(9).trim()));
-  return all.filter((w) => w.toLowerCase() !== path.resolve(repo).toLowerCase());
+  const self = canonical(repo);
+  return all.filter((w) => canonical(w) !== self);
+}
+
+/** One spelling per folder: git prints long names, a TEMP path may come as an 8.3 name (RUNNER~1). */
+function canonical(p: string): string {
+  let out = path.resolve(p);
+  try {
+    out = realpathSync.native(out);
+  } catch {
+    // gone or unreadable: compare as given
+  }
+  return out.toLowerCase();
 }
 
 /**

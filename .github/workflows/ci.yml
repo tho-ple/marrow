@@ -17,8 +17,8 @@ jobs:
     name: Typecheck and unit tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -31,15 +31,23 @@ jobs:
     runs-on: windows-latest
     needs: check
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+      # The runner's screen is 1024x768; the layout the tests expect needs a desktop-sized one.
+      - name: Screen 1920x1080
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          "before: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          "after: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
       - run: npm ci
       - run: npm run test:e2e
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-results
           path: test-results/

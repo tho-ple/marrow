@@ -8,6 +8,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 - Open-source groundwork: README, MIT license, contributing guide, security policy, code of
   conduct, CI on Windows, issue and PR templates, `npm run screenshot`.
+- Release workflow: a `v*` tag publishes the Windows installer with a SHA-256 checksum.
+
+### Fixed
+- A repo opened through a short (8.3) Windows path, like `C:\Users\RUNNER~1\…`, was listed as
+  its own worktree.
 - New Claude sessions start in auto mode by default.
 
 ## [0.1.0] - 2026-12-01

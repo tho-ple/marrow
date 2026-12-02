@@ -120,7 +120,13 @@ export async function openClaudeTab(page: Page, folder: string, prompt?: string)
 }
 
 export async function waitForText(page: Page, tab: string, text: string, timeout = 15_000): Promise<void> {
-  await page.waitForFunction(([t, s]) => ((window as any).__cockpit.termText(t) as string).includes(s), [tab, text] as const, { timeout });
+  try {
+    await page.waitForFunction(([t, s]) => ((window as any).__cockpit.termText(t) as string).includes(s), [tab, text] as const, { timeout });
+  } catch (e) {
+    // Say what the terminal held, so a CI-only failure can be read from the log.
+    const held = await termText(page, tab).catch(() => '(terminal gone)');
+    throw new Error(`waitForText: "${text}" not in terminal ${tab} after ${timeout}ms. It held:\n${held}`, { cause: e });
+  }
 }
 
 /** A spec in the explorer (IDE-1). */
