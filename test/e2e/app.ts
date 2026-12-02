@@ -67,6 +67,8 @@ export async function launch(o: { items?: ItemFixture[]; env?: Record<string, st
     COCKPIT_HOOK: path.join(ROOT, 'dist', 'cockpit-hook.js'),
     COCKPIT_STUB_LOG: stubLog,
     COCKPIT_NO_LIVENESS: '1',
+    // The window works in the background so the PC stays usable; E2E_SHOW=1 shows it to watch a run.
+    ...(process.env.E2E_SHOW ? {} : { COCKPIT_E2E_BACKGROUND: '1' }),
     ...o.env,
   });
   const app = await _electron.launch({ args: [ROOT], cwd: ROOT, env });
