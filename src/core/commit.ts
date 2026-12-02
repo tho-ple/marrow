@@ -6,6 +6,9 @@ import type { DiffFile } from './diff';
 
 const MAX_DIFF = 24_000;
 
+/** The draft is text in, text out: the diff is untrusted input, so there is nothing it could make Claude do. */
+export const DRAFT_ARGS = ['-p', '--tools', '', '--strict-mcp-config'];
+
 /** What `claude -p` gets to draft the message from (sent on stdin, so its size doesn't matter to Windows). */
 export function commitPrompt(o: { key: string; title: string; stat: string; diff: string; files: string[] }): string {
   const diff = o.diff.length > MAX_DIFF ? `${o.diff.slice(0, MAX_DIFF)}\n… (diff cut here)` : o.diff;

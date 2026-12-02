@@ -8,6 +8,8 @@ export const actions = {
   select: (_sel: Selection) => {},
   /** Open one of a spec's artifacts (overview, a doc, changes) as a tab. */
   openArtifact: (_item: string, _key: string) => {},
+  /** Open an artifact at a source line. */
+  openArtifactAt: (_item: string, _rel: string, _line: number) => {},
   /** Show a session's terminal (resume it here when it runs outside Marrow). */
   showSession: (_s: SessionEntry) => {},
   /** A new Claude session for a spec. */

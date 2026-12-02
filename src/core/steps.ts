@@ -196,7 +196,7 @@ export interface Headline {
   tone: Tone;
   text: string;
   /** What the main button does. */
-  action: 'start-spec' | 'add-ticket' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | null;
+  action: 'start-spec' | 'add-ticket' | 'approve-spec' | 'go-to-session' | 'start-session' | 'archive' | 'review-checks' | null;
 }
 
 /**

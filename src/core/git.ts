@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseDiff, untrackedFile, type DiffFile } from './diff';
+import { addedLines, type ScanFile } from './secrets';
 
 function git(cwd: string, args: string[], input?: string): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((resolve) => {
@@ -64,37 +65,86 @@ const NOT_WORK = ':(exclude).work';
  * What the next commit would contain, as text: the diff against HEAD plus the new files' names.
  * Its hash tells whether a drafted message still matches the changes.
  */
-export async function pendingChanges(repo: string): Promise<{ files: string[]; stat: string; diff: string }> {
-  const files = (await statusEntries(repo)).map((e) => e.path);
+/** Files I left out of the commit, as pathspecs. */
+const without = (excluded: string[]) => excluded.map((p) => `:(top,exclude,literal)${p}`);
+
+export async function pendingChanges(repo: string, excluded: string[] = []): Promise<{ files: string[]; stat: string; diff: string; scan: ScanFile[] }> {
+  const entries = await statusEntries(repo, excluded);
   const [stat, diff] = await Promise.all([
-    git(repo, ['diff', '--no-color', '--no-ext-diff', '--stat', 'HEAD', '--', '.', NOT_WORK]),
-    git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', 'HEAD', '--', '.', NOT_WORK]),
+    git(repo, ['diff', '--no-color', '--no-ext-diff', '--stat', 'HEAD', '--', '.', NOT_WORK, ...without(excluded)]),
+    git(repo, [...SCAN_DIFF, 'HEAD', '--', '.', NOT_WORK, ...without(excluded)]),
   ]);
-  return { files, stat: stat.out, diff: diff.out };
+  // The text that is scanned is the text that is sent: a change in between can't slip through.
+  return { files: entries.map((e) => e.path), stat: stat.out, diff: diff.out, scan: await scanOf(repo, entries, diff.ok ? diff.out : null) };
 }
 
-/** Each changed path (not .work/) with its two-letter porcelain status, e.g. "D " or " M". */
-async function statusEntries(repo: string): Promise<{ xy: string; path: string }[]> {
-  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', NOT_WORK]);
-  // -z: "XY path\0", a rename carries its old path as one more \0 field.
-  const out: { xy: string; path: string }[] = [];
-  const parts = status.out.split('\0');
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (p.length < 4) continue;
-    out.push({ xy: p.slice(0, 2), path: p.slice(3) });
-    if (p[0] === 'R' || p[0] === 'C') i++;
+/** A diff in git's own form whatever the user's config says (prefixes, textconv): the secret scan reads it. */
+const SCAN_DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '-M'];
+const MAX_SCAN = 5_000_000;
+
+/** A file's text for the scan: the first 5 MB, UTF-16 too (PowerShell writes it). null: binary, a link or gone. */
+async function textOf(file: string): Promise<string | null> {
+  try {
+    const st = await lstat(file);
+    if (!st.isFile()) return null;
+    const f = await open(file);
+    try {
+      const size = Math.min(st.size, MAX_SCAN);
+      const { buffer, bytesRead } = await f.read(Buffer.alloc(size), 0, size, 0);
+      const buf = buffer.subarray(0, bytesRead);
+      if (buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le');
+      if (buf[0] === 0xfe && buf[1] === 0xff) return Buffer.from(buf.subarray(0, buf.length & ~1)).swap16().toString('utf16le');
+      return buf.includes(0) ? null : buf.toString('utf8');
+    } finally {
+      await f.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** What each entry adds, for the secret scan. Not in the diff (new, binary to git, no diff at all): the whole file. */
+async function scanOf(repo: string, entries: { xy: string; path: string }[], diff: string | null): Promise<ScanFile[]> {
+  const d = addedLines(diff ?? '');
+  const out: ScanFile[] = [];
+  for (const e of entries) {
+    const lines = e.xy === '??' || d.binary.has(e.path) ? undefined : d.lines.get(e.path);
+    const text = lines ? null : await textOf(path.join(repo, e.path));
+    const deleted = /^.?D.?$/.test(e.xy) && !lines?.length && text === null;
+    out.push({ path: e.path, deleted, lines: lines ?? (text ?? '').split('\n').map((t, i) => ({ no: i + 1, text: t.replace(/\r$/, '') })) });
   }
   return out;
 }
 
-/** Commits everything that isn't committed yet (new files too, .work/ never). */
-export async function commitAll(repo: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }> {
+/** Each changed path (not .work/) with its two-letter porcelain status, e.g. "D " or " M". */
+async function statusEntries(repo: string, excluded: string[] = []): Promise<{ xy: string; path: string; old?: string }[]> {
+  const left = new Set(excluded);
+  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', NOT_WORK]);
+  // -z: "XY path\0", a rename carries its old path as one more \0 field.
+  const out: { xy: string; path: string; old?: string }[] = [];
+  const parts = status.out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.length < 4) continue;
+    const e = { xy: p.slice(0, 2), path: p.slice(3), old: p[0] === 'R' ? parts[i + 1] : undefined };
+    if (p[0] === 'R' || p[0] === 'C') i++;
+    if (!left.has(e.path)) out.push(e);
+  }
+  return out;
+}
+
+/**
+ * Commits everything that isn't committed yet (new files too, .work/ never). `refuse` sees what is
+ * about to be committed twice: before anything is staged, and as staged, in case a file changed in between.
+ */
+export async function commitAll(repo: string, message: string, refuse?: (scan: ScanFile[], staged: boolean) => string | null, excluded: string[] = []): Promise<{ ok: boolean; error?: string; hash?: string }> {
   if (!message.trim()) return { ok: false, error: 'The commit message is empty.' };
   // Exactly the pending files. An exclude pathspec for .work/ makes `git add` fail when .gitignore
   // already ignores it, and the list goes on stdin so its length doesn't matter.
-  const entries = await statusEntries(repo);
+  const entries = await statusEntries(repo, excluded);
   if (entries.length === 0) return { ok: false, error: 'Nothing to commit.' };
+  const no = refuse?.((await pendingChanges(repo, excluded)).scan, false);
+  if (no) return { ok: false, error: no };
   // A deletion already staged ("D ", e.g. after `git rm`) is in neither the index nor the working
   // tree, so as a pathspec it matches nothing and git aborts the whole add. It needs no add anyway.
   const toAdd = entries.filter((e) => e.xy !== 'D ').map((e) => e.path);
@@ -102,10 +152,39 @@ export async function commitAll(repo: string, message: string): Promise<{ ok: bo
     const add = await git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], toAdd.join('\0'));
     if (!add.ok) return { ok: false, error: add.err.trim() || 'git add failed.' };
   }
-  const c = await git(repo, ['commit', '-q', '-F', '-', '--cleanup=strip'], message);
+  if (refuse) {
+    const d = await git(repo, [...SCAN_DIFF, '--cached', 'HEAD', '--', '.', ...without(excluded)]);
+    const late = refuse(await scanOf(repo, (await statusEntries(repo, excluded)).filter((e) => !/[ ?]/.test(e.xy[0])), d.ok ? d.out : null), true);
+    if (late) return { ok: false, error: late };
+  }
+  // Some files left out: --only takes the rest and nothing else, also when others are staged.
+  const c = excluded.length
+    ? await git(repo, ['commit', '-q', '--only', '-m', message, '--cleanup=strip', '--pathspec-from-file=-', '--pathspec-file-nul'], entries.flatMap((e) => (e.old ? [e.path, e.old] : [e.path])).map((p) => `:(top,literal)${p}`).join('\0'))
+    : await git(repo, ['commit', '-q', '-F', '-', '--cleanup=strip'], message);
   if (!c.ok) return { ok: false, error: (c.err || c.out).trim() || 'git commit failed.' };
   const h = await git(repo, ['rev-parse', '--short', 'HEAD']);
   return { ok: true, hash: h.out.trim() };
+}
+
+/** Puts pending files back to HEAD: changes undone, new files deleted. The caller keeps a copy first. */
+export async function discardFiles(repo: string, paths: string[]): Promise<{ ok: boolean; error?: string; paths: string[] }> {
+  const want = new Set(paths);
+  const entries = (await statusEntries(repo)).filter((e) => want.has(e.path));
+  const all = [...new Set(entries.flatMap((e) => (e.old ? [e.path, e.old] : [e.path])))];
+  if (all.length === 0) return { ok: false, error: 'Nothing to discard there.', paths: [] };
+  const spec = (p: string) => `:(top,literal)${p}`;
+  const top = (await git(repo, ['rev-parse', '--show-toplevel'])).out.trim();
+  for (const p of all) {
+    const inHead = (await git(repo, ['cat-file', '-e', `HEAD:${p}`])).ok;
+    if (inHead) {
+      const r = await git(repo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', spec(p)]);
+      if (!r.ok) return { ok: false, error: r.err.trim() || `Could not put ${p} back.`, paths: all };
+    } else {
+      await git(repo, ['rm', '-q', '--cached', '-f', '--ignore-unmatch', '--', spec(p)]);
+      await rm(path.join(top, p), { force: true });
+    }
+  }
+  return { ok: true, paths: all };
 }
 
 export async function currentBranch(repo: string): Promise<string | null> {

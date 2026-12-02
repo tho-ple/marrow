@@ -1,4 +1,3 @@
-import DOMPurify from 'dompurify';
 import mermaid from 'mermaid';
 import { buildPrompt, deleteComment, editComment, sendTarget, type Comment } from '../core/comments';
 import { findCodeRefs, type Mention } from '../core/coderefs';
@@ -6,15 +5,19 @@ import { fileFingerprint, stillViewed, type Viewed } from '../core/commit';
 import { diffScope, sideBySide, type DiffFile, type DiffLine } from '../core/diff';
 import { autoOpen, isSpecDoc, isSpecPhase } from '../core/docsPane';
 import { resolveLink } from '../core/links';
+import type { SecretsView } from '../core/secrets';
 import type { WhyAnswer } from '../core/why';
-import type { DiffScope, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
+import type { DiffScope, DiffView, OverviewView, OpenedDoc, PaneDoc, RefQuery } from '../shared/api';
 import { actions } from './actions';
+import { KeptComments, saveDraft, textDraft } from './drafts';
 import { icon } from './icons';
 import { ownWorktree, phaseDone } from './itemActions';
-import { api, h } from './dom';
+import { api, h, relTime } from './dom';
 import { cardOf, state } from './state';
 import { sessionsOf } from './entries';
-import { toast } from './ui';
+import { historyDialog } from './history';
+import { sanitize } from './sanitize';
+import { confirmBox, toast } from './ui';
 import { workflowReport, workflowStarter } from './workflows';
 
 // COLOR-4: diagrams take the brand palette from the kit's tokens (mermaid needs the values, not var()).
@@ -89,7 +92,7 @@ export class Pane {
   private lastDoc = new Map<string, string>();
   /** Open artifact tabs per item, in order. */
   private open = new Map<string, string[]>();
-  private comments = new Map<string, Comment[]>();
+  private comments = new KeptComments();
   private load = 0;
   private glanceLoad = 0;
   private whyTarget: HTMLElement | null = null;
@@ -99,7 +102,7 @@ export class Pane {
   /** The shown item's step and session states, last time the glance drew them. */
   private liveSig = '';
   /** The proposed-commit box per work item, kept so a typed message survives live refreshes. */
-  private commits = new Map<string, { el: HTMLElement; msg: HTMLTextAreaElement; head: HTMLElement; info: HTMLElement; edited: boolean }>();
+  private commits = new Map<string, { el: HTMLElement; msg: HTMLTextAreaElement; head: HTMLElement; info: HTMLElement; edited: boolean; none: boolean; refresh: () => void; show: (s: SecretsView | null) => void }>();
 
   constructor(
     private glance: HTMLElement,
@@ -465,6 +468,7 @@ export class Pane {
       'approve-spec': ['✓ approve spec', () => card && phaseDone(card)],
       'go-to-session': ['go to session', goToSession],
       'start-session': ['start session', startSession],
+      'review-checks': ['review checks', async () => (await this.openOverview(true), this.openSection('workflow'))],
       archive: ['archive', async () => card && (await api.archive(card.id)) && toast(`${f.key} archived.`)],
     };
     const buttons: HTMLElement[] = [];
@@ -543,7 +547,7 @@ export class Pane {
     const card = this.item ? cardOf(this.item) : undefined;
     const sanitized = (html: string) => {
       const d = h('div.markdown.small-md');
-      d.innerHTML = DOMPurify.sanitize(html);
+      d.innerHTML = sanitize(html);
       return d;
     };
     const fromLink = (rel: string, text = rel.split('/').pop()!) => h('a', { href: '#', 'data-jump-doc': rel, 'data-jump-line': '0', text });
@@ -552,6 +556,15 @@ export class Pane {
     const b = o.brief;
     const whatBody = b.summaryHtml ? sanitized(b.summaryHtml) : null;
     if (whatBody) whatBody.classList.add('ov-what-body');
+    const item = this.item;
+    const lost = o.lost.length
+      ? h(
+          'p.ov-lost',
+          {},
+          h('span', { text: o.lost.length === 1 ? 'An artifact is gone: ' : `${o.lost.length} artifacts are gone: ` }),
+          ...o.lost.map((rel) => h('button.link', { text: rel.split('/').pop()!, title: 'See its last version and bring it back', onclick: () => item && void historyDialog(item, rel) })),
+        )
+      : null;
     const what = h(
       'div.ov-what',
       { 'data-source': b.source },
@@ -654,6 +667,7 @@ export class Pane {
           'div.ov-secs',
           {},
           o.workflow ? wfSection : null,
+          lost,
           this.section('what', 'What it is', null, what),
           this.section('checks', 'Checks', o.checks.length ? `${nDone}/${o.checks.length}` : null, checks),
           handoff ? this.section('handoff', 'Hand-off', null, handoff) : null,
@@ -696,7 +710,7 @@ export class Pane {
 
   private renderDoc(doc: OpenedDoc): void {
     const body = h('div.markdown');
-    body.innerHTML = DOMPurify.sanitize(doc.html);
+    body.innerHTML = sanitize(doc.html);
     const meta = doc.meta.length
       ? h(
           'dl.meta',
@@ -720,7 +734,9 @@ export class Pane {
       }
     }
     const note = marked > 0 ? h('p.changed-note', { text: `Changed since you last read it: ${marked} part${marked === 1 ? '' : 's'} highlighted.` }) : null;
-    const path = h('p.path', {}, h('span', { text: doc.rel }), this.sizeTag(doc));
+    const item = this.item;
+    const past = h('button.link.small.doc-history', { text: 'History', title: 'Earlier versions Marrow kept: compare and restore', onclick: () => item && void historyDialog(item, doc.rel) });
+    const path = h('p.path', {}, h('span', { text: doc.rel }), this.sizeTag(doc), past);
     this.content.replaceChildren(...([path, note, meta, body].filter(Boolean) as HTMLElement[]));
   }
 
@@ -853,7 +869,12 @@ export class Pane {
 
   private editor(where: string, quote: string, add: (text: string) => void): void {
     const ta = h('textarea', { rows: 3, placeholder: 'My comment… (Ctrl+Enter adds it)' });
+    // A click elsewhere closes the box: the same place brings the text back.
+    const kept = `comment.${this.item}.${where}.${quote.slice(0, 200)}`;
+    ta.value = textDraft(kept);
+    ta.addEventListener('input', () => saveDraft(kept, ta.value));
     const done = () => {
+      saveDraft(kept, null);
       if (ta.value.trim()) add(ta.value);
       this.pop.classList.add('hidden');
     };
@@ -865,7 +886,7 @@ export class Pane {
       h('div.pop-where', { text: where }),
       h('blockquote', { text: quote.length > 300 ? `${quote.slice(0, 300)}…` : quote }),
       ta,
-      h('div.actions', {}, h('button', { text: 'Cancel', onclick: () => this.pop.classList.add('hidden') }), h('button.primary', { text: 'Add comment', onclick: done })),
+      h('div.actions', {}, h('button', { text: 'Cancel', onclick: () => (saveDraft(kept, null), this.pop.classList.add('hidden')) }), h('button.primary', { text: 'Add comment', onclick: done })),
     );
     this.pop.className = 'pane-pop editor';
     this.pop.style.left = '';
@@ -1043,7 +1064,7 @@ export class Pane {
     if (!this.item) return;
     const n = ++this.load;
     const item = this.item;
-    const d = await api.diff(item, this.diffWant ?? undefined);
+    const d = await api.diff(item, this.diffWant ?? undefined, this.leftOut(item));
     if (n !== this.load || this.mode !== 'diff') return;
     const top = keep ? this.scroll.scrollTop : 0;
     // Ticks hold only while the file's diff is what I ticked.
@@ -1086,7 +1107,8 @@ export class Pane {
         : [];
     this.content.replaceChildren(
       bar,
-      ...(d.pending > 0 ? [this.commitBox(item, d.pending)] : []),
+      ...(d.pending > 0 ? [this.commitBox(item, d.pending, d.chosen, d.secrets)] : []),
+      ...this.discardedLines(item, d.discarded),
       ...(d.note ? [h('p.muted.small', { text: d.note })] : []),
       ...(d.files.length === 0 ? [h('p.empty', { text: d.ahead > 0 ? 'No changes.' : 'Nothing uncommitted: the working tree matches the last commit.' })] : []),
       // Only split by docs when both kinds are there; one kind needs no heading.
@@ -1148,7 +1170,39 @@ export class Pane {
    * ticking files) is up to me; the commit never waits for ticks. One box per work item, kept
    * across live refreshes so what I type isn't lost.
    */
-  private commitBox(item: string, files: number): HTMLElement {
+  /** GIT-1: files I left out of the next commit, per item (a renamed one with its old path). */
+  private excluded = new Map<string, Set<string>>();
+  private leftOut(item: string): string[] {
+    return [...(this.excluded.get(item) ?? [])];
+  }
+  private take(f: DiffFile, on: boolean): void {
+    if (!this.item) return;
+    const set = this.excluded.get(this.item) ?? new Set<string>();
+    for (const p of [f.path, f.oldPath]) if (p) on ? set.delete(p) : set.add(p);
+    this.excluded.set(this.item, set);
+    void this.renderDiff(true);
+  }
+  private async discardFile(f: DiffFile): Promise<void> {
+    const item = this.item;
+    if (!item) return;
+    const fresh = f.status === 'untracked' || f.status === 'added';
+    const ok = await confirmBox('Discard changes?', fresh ? `${f.path} is new: it will be deleted. You can bring it back for a week.` : `${f.path} goes back to the last commit. You can bring the changes back for a week.`, 'Discard');
+    if (!ok) return;
+    const r = await api.discard(item, [f.path]);
+    if (!r.ok) return void toast(r.error ?? 'Could not discard it.');
+    toast(`Discarded ${f.path}.`, [{ label: 'Bring back', run: () => this.bringBack(item, r.id!) }, { label: 'OK', run: () => {} }], 20000);
+  }
+  private async bringBack(item: string, id: string): Promise<void> {
+    const r = await api.undiscard(item, id);
+    toast(r.ok ? 'Brought back.' : (r.error ?? 'Could not bring it back.'));
+  }
+  private discardedLines(item: string, list: DiffView['discarded']): HTMLElement[] {
+    if (!list.length) return [];
+    const row = (d: DiffView['discarded'][number]) => h('li', {}, h('code', { text: d.paths.join(', ') }), h('span.muted', { text: relTime(d.at) }), h('button.link', { text: 'bring back', onclick: () => void this.bringBack(item, d.id) }));
+    return [h('details.discarded', {}, h('summary', { text: `Discarded · ${list.length}` }), h('ul', {}, ...list.map(row)))];
+  }
+
+  private commitBox(item: string, files: number, chosen: number, secrets: SecretsView | null): HTMLElement {
     let c = this.commits.get(item);
     if (!c) {
       const msg = h('textarea.commit-msg', { rows: 3, placeholder: 'Commit message', spellcheck: false }) as HTMLTextAreaElement;
@@ -1156,15 +1210,43 @@ export class Pane {
       const head = h('strong');
       const commitBtn = h('button.primary', { text: 'Commit' });
       const redraftBtn = h('button.link', { text: '↻ redraft', title: 'Ask Claude for a new message from the current changes' });
-      const el = h('section.commit-box', {}, h('div.row', {}, head, info, h('span.spacer'), redraftBtn, commitBtn), msg);
-      const box = { el, msg, head, info, edited: false };
+      const warn = h('div.commit-secrets.hidden');
+      const el = h('section.commit-box', {}, h('div.row', {}, head, info, h('span.spacer'), redraftBtn, commitBtn), warn, msg);
+      // SEC-1: possible secrets in the changes; what I allowed holds for exactly these.
+      let found: SecretsView | null = null;
+      let mayDraft: string | null = null;
+      let mayCommit: string | null = null;
+      let asked = false;
+      const refresh = () => {
+        commitBtn.toggleAttribute('disabled', box.none || (!!found && mayCommit !== found.token));
+        redraftBtn.classList.toggle('hidden', !!found && mayDraft !== found.token);
+      };
+      const show = (s: SecretsView | null) => {
+        if (!s && !asked) void draft(false);
+        if (s?.token === found?.token) return;
+        found = s;
+        mayDraft = mayCommit = null;
+        warn.classList.toggle('hidden', !s);
+        warn.replaceChildren(...(s ? this.secretsList(s, (on) => ((mayCommit = on ? s.token : null), refresh()), () => ((mayDraft = s.token), void draft(false))) : []));
+        if (s && !asked) info.textContent = 'not drafted: nothing was sent to Claude';
+        refresh();
+      };
+      const box = { el, msg, head, info, edited: false, none: false, show, refresh };
       c = box;
       msg.addEventListener('input', () => (box.edited = true));
       const draft = async (redraft: boolean) => {
+        asked = true;
         info.textContent = 'drafting…';
         redraftBtn.setAttribute('disabled', '');
-        const r = await api.commitDraft(item, redraft);
+        const r = await api.commitDraft(item, redraft, mayDraft ?? undefined, this.leftOut(item));
         redraftBtn.removeAttribute('disabled');
+        if (r.secrets) {
+          // Main refused: the findings on screen weren't these. Once they are gone it drafts by itself.
+          asked = false;
+          info.textContent = 'not drafted: nothing was sent to Claude';
+          return show(r.secrets);
+        }
+        refresh();
         if (r.message && (redraft || !box.edited)) {
           msg.value = r.message;
           box.edited = false;
@@ -1174,9 +1256,11 @@ export class Pane {
       redraftBtn.addEventListener('click', () => void draft(true));
       commitBtn.addEventListener('click', async () => {
         commitBtn.setAttribute('disabled', '');
-        const r = await api.commit(item, msg.value);
+        const r = await api.commit(item, msg.value, mayCommit ?? undefined, this.leftOut(item));
         commitBtn.removeAttribute('disabled');
         if (!r.ok) {
+          if (r.secrets !== undefined) show(r.secrets);
+          refresh();
           info.textContent = r.error ?? 'The commit failed.';
           return;
         }
@@ -1186,10 +1270,35 @@ export class Pane {
         void this.renderDiff(true);
       });
       this.commits.set(item, box);
-      void draft(false);
     }
-    c.head.textContent = `Commit ${files} file${files === 1 ? '' : 's'}`;
+    c.none = chosen === 0;
+    c.show(secrets);
+    c.refresh();
+    c.head.textContent = chosen === files ? `Commit ${files} file${files === 1 ? '' : 's'}` : `Commit ${chosen} of ${files} files`;
     return c.el;
+  }
+
+  /** SEC-1: where a secret may be, masked. Drafting and committing each need my word. */
+  private secretsList(s: SecretsView, confirm: (on: boolean) => void, draftAnyway: () => void): HTMLElement[] {
+    const n = s.findings.length;
+    const row = (f: SecretsView['findings'][number]) =>
+      h(
+        'li',
+        {},
+        h('a.sec-where', { href: '#', 'data-open-file': f.file, 'data-open-line': f.line ?? '', title: 'Open in the editor', text: f.line === null ? f.file : `${f.file}:${f.line}` }),
+        h('span.sec-kind', { text: f.kind }),
+        f.masked ? h('code.sec-value', { text: f.masked }) : null,
+      );
+    const tick = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    tick.addEventListener('change', () => confirm(tick.checked));
+    const draft = h('button.link.sec-draft', { text: 'Draft anyway', title: 'Sends the changes to Claude; the values found are masked and files that hold secrets go without their content' });
+    draft.addEventListener('click', () => (draft.remove(), draftAnyway()));
+    return [
+      h('strong', { text: n === 1 ? 'Possible secret in these changes' : `${n} possible secrets in these changes` }),
+      h('ul', {}, s.findings.slice(0, 5).map(row)),
+      ...(n > 5 ? [h('details', {}, h('summary', { text: `${n - 5} more` }), h('ul', {}, s.findings.slice(5, 200).map(row)), n > 200 ? h('p.muted.small', { text: `and ${n - 200} others` }) : null)] : []),
+      h('div.row', {}, h('label.sec-ok', {}, tick, ' I checked these, commit them'), h('span.spacer'), draft),
+    ];
   }
 
   private renderDiffFile(f: DiffFile, open: boolean, mentions: Mention[], viewed = false, scope: DiffScope = 'branch'): HTMLElement {
@@ -1210,6 +1319,9 @@ export class Pane {
     // A click on the tick only ticks: it doesn't fold or unfold the file.
     viewedBox.addEventListener('click', (e) => e.stopPropagation());
     viewedBox.addEventListener('change', () => this.setViewed(f, scope, viewedBox.checked));
+    const takeBox = h('input', { type: 'checkbox', checked: !this.item || !this.excluded.get(this.item)?.has(f.path), 'aria-label': `Commit ${f.path}` }) as HTMLInputElement;
+    takeBox.addEventListener('click', (e) => e.stopPropagation());
+    takeBox.addEventListener('change', () => this.take(f, takeBox.checked));
     const slash = f.path.lastIndexOf('/');
     const head = h(
       'summary',
@@ -1217,13 +1329,15 @@ export class Pane {
       h(
         'div.drow',
         {},
+        scope === 'next' ? h('label.dtake', { title: 'In this commit' }, takeBox) : null,
         h('span.dchev', { text: '›' }),
         h('span.dpath', { title: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path }, f.oldPath ? h('span.ddir', { text: `${f.oldPath} → ` }) : null, h('span.ddir', { text: f.path.slice(0, slash + 1) }), h('span.dname', { text: f.path.slice(slash + 1) })),
         f.status !== 'modified' ? h('span.tag', { text: f.status }) : null,
         h('span.dstat', {}, h('span.add', { text: `+${adds}` }), ' ', h('span.del', { text: `−${dels}` })),
         h('span.spacer'),
+        scope === 'next' ? h('button.icon.ddiscard', { text: '↶', title: 'Discard these changes…', 'aria-label': `Discard changes in ${f.path}`, onclick: (e: MouseEvent) => (e.preventDefault(), e.stopPropagation(), void this.discardFile(f)) }) : null,
         f.status !== 'deleted' ? h('button.icon.dopen', { text: '↗', title: `Open in the editor${firstNew ? ` at line ${firstNew}` : ''}`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '' }) : null,
-        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, viewedBox),
+        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, h('span', { text: 'viewed' }), viewedBox),
       ),
       why.length || docs.length ? h('div.dwhy', {}, docs.length ? h('span.ddocs', { text: docs.join(', ') }) : null, why.length ? h('span', { text: `${docs.length ? ' · ' : ''}${why.join(' · ')}` }) : null) : null,
     );

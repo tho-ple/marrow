@@ -19,15 +19,19 @@ const BURGUNDY = 'rgb(92, 26, 36)';
 
 const SPEC = '# Spec\n\n## In short\n\n- The app is called Marrow.\n\n## What it does\n\nSome text with `inline code`.\n';
 
-const style = (page: Page, sel: string, pseudo?: string) =>
-  page.locator(sel).first().evaluate((el, p) => {
+// Found and read in one step: a redraw in between would leave a detached node without any style.
+const style = async (page: Page, sel: string, pseudo?: string) => {
+  await page.locator(sel).first().waitFor({ state: 'attached' });
+  return page.evaluate(([q, p]) => {
+    const el = document.querySelector(q!)!;
     const s = getComputedStyle(el, p ?? null);
     return {
       color: s.color, background: s.backgroundColor, font: s.fontFamily, size: s.fontSize, weight: s.fontWeight, transform: s.textTransform,
       spacing: s.letterSpacing, lineHeight: s.lineHeight, radius: s.borderTopLeftRadius, borderBottom: `${s.borderBottomWidth} ${s.borderBottomColor}`,
       border: `${s.borderTopWidth} ${s.borderTopColor}`, region: s.getPropertyValue('-webkit-app-region') || s.getPropertyValue('app-region'),
     };
-  }, pseudo);
+  }, [sel, pseudo ?? null] as const);
+};
 
 /** Every colour any element on screen uses that reads as blue (COLOR-2: none). Code highlighting is out of scope. */
 const blues = (page: Page) =>

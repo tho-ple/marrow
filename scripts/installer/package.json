@@ -1,0 +1,8 @@
+{
+  "name": "marrow-installer",
+  "private": true,
+  "description": "Only `npm run installer` needs this; kept out of the app so that installing Marrow does not fetch it.",
+  "devDependencies": {
+    "electron-builder": "26.18.0"
+  }
+}

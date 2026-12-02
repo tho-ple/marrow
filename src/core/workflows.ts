@@ -404,13 +404,15 @@ export function workflowStatus(o: {
 }
 
 /** The headline while a workflow runs: what it says, whose turn it is. */
-export function workflowHeadline(s: WorkflowStatus, working: boolean): { tone: 'you' | 'busy' | 'idle' | 'done'; text: string } {
+export function workflowHeadline(s: WorkflowStatus, working: boolean, approval: 'new' | 'changed' | null = null): { tone: 'you' | 'busy' | 'idle' | 'done'; text: string } {
   const failed = s.rows.find((r) => r.state === 'fail' || r.disagrees);
   if (s.waitingAt) return { tone: 'you', text: `Waits at “${s.waitingAt}”` };
   if (working) {
     const now = s.nodes.find((n) => n.state === 'now');
     return { tone: 'busy', text: now ? `${s.name}: ${now.label}` : `${s.name} is running` };
   }
+  // SAFE-1: nothing runs until I have seen the commands, so nothing can be verified either.
+  if (s.complete && approval) return { tone: 'you', text: approval === 'changed' ? 'Checks changed: they wait for your approval' : 'Checks wait for your approval' };
   if (failed) return { tone: 'you', text: `Check failed: ${failed.text}` };
   if (s.complete && s.needsVerify) return { tone: 'busy', text: 'Verifying the checks…' };
   if (s.complete) return { tone: 'done', text: s.total ? `Verified: ${s.passed}/${s.total} checks pass` : `${s.name} is through` };

@@ -12,6 +12,8 @@ interface Term {
 
 const terms = new Map<string, Term>();
 const early = new Map<string, string[]>();
+/** Terminals whose old output is being written again: what came in between is part of it. */
+const replaying = new Set<string>();
 
 // TERM-1: the brand kit's xterm theme, as it is (D2).
 export const theme: ITheme = { ...brandTheme };
@@ -37,7 +39,8 @@ export function createTerm(tab: string, host: HTMLElement): HTMLElement {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
-  term.onData((d) => api.write(tab, d));
+  // Replayed output may hold a program's questions to the terminal; they were answered long ago.
+  term.onData((d) => void (replaying.has(tab) || api.write(tab, d)));
   term.onResize(({ cols, rows }) => api.resize(tab, cols, rows));
 
   // Copy/paste like Windows Terminal: Ctrl+C copies a selection (else it's ^C), Ctrl+V pastes,
@@ -92,8 +95,21 @@ function safeFit(fit: FitAddon): void {
 
 export function writeTerm(tab: string, data: string): void {
   const t = terms.get(tab);
+  if (waitingFor.has(tab)) return;
   if (t) t.term.write(data);
   else early.set(tab, [...(early.get(tab) ?? []), data]);
+}
+
+const waitingFor = new Set<string>();
+/** After the window had to reload: the terminal shows again what it showed. */
+export async function replayTerm(tab: string): Promise<void> {
+  waitingFor.add(tab);
+  const text = await api.ptyBacklog(tab).catch(() => '');
+  waitingFor.delete(tab);
+  const t = terms.get(tab);
+  if (!t || !text) return;
+  replaying.add(tab);
+  t.term.write(text, () => replaying.delete(tab));
 }
 
 export function showTerm(tab: string): void {

@@ -9,6 +9,7 @@ import { CHANGES } from './pane';
 import { age, icon, type IconName } from './icons';
 import { bell, evaluate } from './reminders';
 import { state } from './state';
+import type { LastSession } from '../core/lastOpen';
 import { confirmBox, toast } from './ui';
 import { cancelCard, detailDialog } from './dialogs';
 
@@ -57,6 +58,34 @@ async function loadDocs(item: string): Promise<void> {
   renderExplorer();
 }
 
+/** LAST-1: what was open when Marrow closed. Only an offer: nothing starts by itself. */
+let last: LastSession[] = [];
+export function setLast(list: LastSession[]): void {
+  last = list;
+  renderExplorer();
+}
+async function resumeLast(list: LastSession[]): Promise<void> {
+  const gone: string[] = [];
+  for (const [i, s] of list.entries()) {
+    const info = await api.resume(s.id, i === 0);
+    if (info) continue;
+    gone.push(s.id);
+  }
+  if (gone.length) {
+    await api.forgetLast(gone);
+    toast(gone.length === 1 ? 'That session can’t be resumed any more.' : `${gone.length} sessions can’t be resumed any more.`);
+  }
+}
+function lastBox(): HTMLElement {
+  const key = (s: LastSession) => state.board.items.find((i) => i.id === s.item)?.key;
+  return h(
+    'section.last-open',
+    { 'aria-label': 'Open last time' },
+    h('div.last-head', {}, h('strong', { text: 'Open last time' }), h('span.spacer'), h('button.link.small', { text: 'Resume all', onclick: () => void resumeLast(last) }), h('button.icon-btn', { title: 'Dismiss; they stay under Open…', 'aria-label': 'Dismiss', onclick: () => void api.forgetLast(last.map((s) => s.id)) }, icon('x', 12))),
+    ...last.map((s) => h('button.last-row', { title: `${s.name}\n${s.cwd}`, 'data-session': s.id, onclick: () => void resumeLast([s]) }, key(s) ? h('span.key', { text: key(s)! }) : null, h('span.last-name', { text: s.name }), h('span.muted', { text: 'resume' }))),
+  );
+}
+
 export function renderExplorer(): void {
   const all = entries();
   const input = inputOrder(all);
@@ -68,6 +97,7 @@ export function renderExplorer(): void {
   const tree = $('tree');
   const top = tree.scrollTop;
   tree.replaceChildren(h('div.tree-body', {},
+    last.length ? lastBox() : null,
     h('div.lanehead.l-input', { title: 'Asks you something, or stopped and waits for you' }, h('span.lane-bar'), h('span.lane-name', { text: 'Input' }), h('span.lane-count', { text: String(input.length) })),
     ...input.map(row),
     input.length === 0 ? h('div.lane-empty', { text: working.length ? 'Nothing waits for you. The rest is working.' : 'Nothing here yet. + New starts a spec from a prompt.' }) : null,

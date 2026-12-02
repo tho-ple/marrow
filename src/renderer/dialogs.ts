@@ -2,6 +2,7 @@ import type { ItemView } from '../core/store';
 import type { ProjectFolder } from '../shared/api';
 import { actions } from './actions';
 import { api, dot, h, relTime } from './dom';
+import { loadDraft, saveDraft } from './drafts';
 import { itemInFolder, resumeParked } from './itemActions';
 import { state } from './state';
 import { confirmBox, modal, toast } from './ui';
@@ -78,12 +79,42 @@ export function folderPicker(kind: 'claude' | 'shell'): void {
 
 type StartWith = 'blank' | 'spec' | 'workflow';
 
+/** What I typed into New spec and didn't create yet; closing the dialog keeps it. */
+interface SpecDraft {
+  text: string;
+  title: string;
+  folder: string;
+  repo: { name: string; path: string; fresh: boolean } | null;
+  start: StartWith;
+  workflow: string;
+  gitignore: boolean;
+}
+const SPEC_DRAFT = 'new-spec';
+function specDraft(): SpecDraft | null {
+  const v = loadDraft(SPEC_DRAFT) as Partial<SpecDraft> | null;
+  if (!v || typeof v !== 'object') return null;
+  const str = (x: unknown) => (typeof x === 'string' ? x : '');
+  const r = v.repo;
+  return {
+    text: str(v.text),
+    title: str(v.title),
+    folder: str(v.folder),
+    repo: r && typeof r.name === 'string' && typeof r.path === 'string' ? { name: r.name, path: r.path, fresh: r.fresh === true } : null,
+    start: v.start === 'blank' || v.start === 'workflow' ? v.start : 'spec',
+    workflow: str(v.workflow),
+    gitignore: v.gitignore !== false,
+  };
+}
+
 /**
  * A spec starts from a prompt (or nothing) in a folder: an existing repo, or a new name that
  * becomes a repo. How it starts is my pick: a plain session with the prompt, /spec first, or a
  * workflow. Create alone starts nothing.
  */
 export function newSpecDialog(): void {
+  // Two of them would share one draft.
+  const there = document.querySelector<HTMLElement>('.intake .intake-text');
+  if (there) return there.focus();
   const form = h('div.form.intake');
   const text = h('textarea.intake-text', { rows: 7, placeholder: 'The prompt. Or a note, a pasted Jira ticket, or nothing.' }) as HTMLTextAreaElement;
   const title = h('input', { type: 'text', placeholder: 'Title (taken from the prompt when empty)' }) as HTMLInputElement;
@@ -98,10 +129,37 @@ export function newSpecDialog(): void {
   let repo: { name: string; path: string; fresh: boolean } | null = null;
   let repos: ProjectFolder[] = [];
 
+  const kept = specDraft();
+  if (kept) {
+    text.value = kept.text;
+    title.value = kept.title;
+    folder.value = kept.folder;
+    repo = kept.repo;
+    start = kept.start;
+    gitignore.checked = kept.gitignore;
+  }
+  const keep = () => {
+    const typed = text.value.trim() || title.value.trim() || folder.value.trim();
+    // Picks alone are no work to lose.
+    saveDraft(SPEC_DRAFT, typed ? ({ text: text.value, title: title.value, folder: folder.value, repo, start, workflow: wfSel.value, gitignore: gitignore.checked } satisfies SpecDraft) : null);
+  };
+  const clearKept = () => {
+    for (const f of [text, title, folder]) f.value = '';
+    repo = null;
+    start = 'spec';
+    gitignore.checked = true;
+    keptNote.remove();
+    keep();
+    renderStart();
+    void loadRepos();
+    text.focus();
+  };
+  const keptNote = h('p.kept-note', {}, 'Kept from before.', h('button.link', { text: 'clear', title: 'Empty the form', onclick: clearKept }));
+
   const loadWorkflows = async () => {
     const files = (await api.workflows(repo && !repo.fresh ? repo.path : undefined)).filter((f) => f.wf);
-    const keep = wfSel.value;
-    wfSel.replaceChildren(...files.map((f) => h('option', { value: f.file, text: `${f.wf!.name} · ${f.autonomy}`, selected: f.file === keep })));
+    const picked = wfSel.value || kept?.workflow;
+    wfSel.replaceChildren(...files.map((f) => h('option', { value: f.file, text: `${f.wf!.name} · ${f.autonomy}`, selected: f.file === picked })));
     if (files.length === 0) wfSel.append(h('option', { value: '', text: 'no workflows yet' }));
     renderStart();
   };
@@ -126,6 +184,7 @@ export function newSpecDialog(): void {
     repo = r;
     renderRepos();
     preview();
+    keep();
     void loadWorkflows();
   };
   const renderRepos = () => {
@@ -147,12 +206,15 @@ export function newSpecDialog(): void {
     preview();
     void loadWorkflows();
   };
-  folder.addEventListener('input', () => void loadRepos());
+  // The folder is looked up first; a dialog that is gone by then keeps what it kept.
+  folder.addEventListener('input', () => void loadRepos().then(() => form.isConnected && keep()));
   text.addEventListener('input', preview);
   title.addEventListener('input', preview);
+  for (const f of [text, title, folder]) f.addEventListener('input', keep);
+  gitignore.addEventListener('change', keep);
 
   const card = (id: StartWith, head: string, body: string, extra?: HTMLElement) =>
-    h('div.tpl', { 'data-start': id, tabindex: 0, onclick: () => ((start = id), renderStart()), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && ((start = id), renderStart()) }, h('b', { text: head }), h('span', { text: body }), extra ?? null);
+    h('div.tpl', { 'data-start': id, tabindex: 0, onclick: () => ((start = id), renderStart(), keep()), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && ((start = id), renderStart(), keep()) }, h('b', { text: head }), h('span', { text: body }), extra ?? null);
   const startRow = h('div.templates');
   const renderStart = () => {
     startRow.replaceChildren(
@@ -168,7 +230,7 @@ export function newSpecDialog(): void {
     for (const el of startRow.querySelectorAll<HTMLElement>('.tpl')) el.classList.toggle('on', el.dataset.start === start);
   };
   wfSel.addEventListener('click', (e) => e.stopPropagation());
-  wfSel.addEventListener('change', () => ((start = 'workflow'), renderStart()));
+  wfSel.addEventListener('change', () => ((start = 'workflow'), renderStart(), keep()));
 
   const create = async (andStart: boolean) => {
     error.classList.add('hidden');
@@ -180,6 +242,7 @@ export function newSpecDialog(): void {
     if (andStart && start === 'workflow' && !wfSel.value) return fail('There is no workflow to start yet: edit… makes one.');
     const r = await api.intake({ text: text.value, title: title.value, repo: repo.path, gitignore: gitignore.checked });
     if (!r.ok || !r.item) return fail(r.error ?? 'Could not create the spec.');
+    saveDraft(SPEC_DRAFT, null);
     close();
     await actions.refreshBoard();
     actions.select({ kind: 'item', id: r.item });
@@ -195,6 +258,7 @@ export function newSpecDialog(): void {
   };
 
   form.append(
+    ...(kept ? [keptNote] : []),
     h('label', {}, 'Prompt', text),
     h('label', {}, 'Folder', folder, repoList),
     h('label', {}, 'Title', title),

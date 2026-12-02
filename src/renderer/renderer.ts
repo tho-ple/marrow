@@ -4,15 +4,19 @@ import { actions } from './actions';
 import { folderPicker, newSpecDialog, openDialog, settingsDialog } from './dialogs';
 import { $, api, h } from './dom';
 import { allSessions, entries, selectedItem, sessionsOf, type SessionEntry } from './entries';
-import { closeSessionEntry, docsChanged, expand, markCurrent, renderExplorer } from './explorer';
+import { closeSessionEntry, docsChanged, expand, markCurrent, renderExplorer, setLast } from './explorer';
 import { palette } from './palette';
 import { CHANGES, Pane } from './pane';
 import { fillIcons, icon } from './icons';
 import { initReminders } from './reminders';
 import { cardOf, itemOfTab, noteFocus, sessionOfTab, state } from './state';
-import { createTerm, disposeTerm, refitAll, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
+import { createTerm, disposeTerm, refitAll, replayTerm, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
 import { chatEvent, chatText, composer, createChat, disposeChat, focusChat, isChat } from './chat';
+import { initShortcuts } from './shortcuts';
 import { confirmBox, toast } from './ui';
+import { dropTabDraft, moveTabDrafts, pruneDrafts, restoreChatDraft } from './drafts';
+import { initFind } from './find';
+import { confirmExit, errorToast, initShell, zoomed } from './shell';
 import { initUsage, setLimits } from './usage';
 
 /**
@@ -37,8 +41,8 @@ function addTab(info: TabInfo): void {
   if (state.tabs.has(info.tab)) return;
   state.tabs.set(info.tab, { info, kind: info.kind, exited: false });
   state.order.push(info.tab);
-  if (info.ui === 'chat')
-    createChat(
+  if (info.ui === 'chat') {
+    const el = createChat(
       info.tab,
       termsHost,
       () => {
@@ -47,7 +51,8 @@ function addTab(info: TabInfo): void {
       },
       () => void toTerminal(info.tab),
     );
-  else createTerm(info.tab, termsHost);
+    restoreChatDraft(el);
+  } else createTerm(info.tab, termsHost);
 }
 
 /** CHAT-1: the same session, on in a terminal. */
@@ -66,6 +71,7 @@ function removeTab(id: string): void {
   state.tabs.delete(id);
   disposeTerm(id);
   disposeChat(id);
+  dropTabDraft(id);
   if (state.view === id) state.view = null;
   for (const [k, v] of state.lastTab) if (v === id) state.lastTab.delete(k);
   if (state.sel?.kind === 'loose' && state.sel.key === id) state.sel = null;
@@ -158,6 +164,11 @@ actions.openArtifact = (item, key) => {
   }
   void pane.openArtifact(key);
 };
+actions.openArtifactAt = (item, rel, line) => {
+  if (!reviewOpen) toggleReview(true);
+  if (state.sel?.kind !== 'item' || state.sel.id !== item) select({ kind: 'item', id: item });
+  void pane.show(item).then(() => pane.openDocAt(rel, line));
+};
 actions.refreshBoard = async () => {
   state.board = await api.board();
   render();
@@ -244,7 +255,7 @@ function renderDraft(it: NonNullable<ReturnType<typeof selectedItem>>): void {
     draftFor = '';
     await opened(await api.openClaude({ cwd: it.folder, item: it.id, prompt }));
   };
-  const c = composer({ placeholder: `What should Claude do for ${it.key}? / for a command or skill…`, commands: ['spec', 'build', 'continue', 'handoff', 'review', 'debrief', 'validate', 'testplan', 'reproduce', 'open-pr'], onSend: (t) => void start(t) });
+  const c = composer({ draftKey: `spec.${it.id}`, placeholder: `What should Claude do for ${it.key}? / for a command or skill…`, commands: ['spec', 'build', 'continue', 'handoff', 'review', 'debrief', 'validate', 'testplan', 'reproduce', 'open-pr'], onSend: (t) => void start(t) });
   const n = it.next;
   const sugg = [
     n && (n.kind === 'skill' || n.kind === 'prompt') ? { label: n.kind === 'skill' ? n.command : 'Start the work', text: n.command } : null,
@@ -326,7 +337,7 @@ function renderWelcome(): void {
       h(
         'dl.welcome-keys',
         {},
-        ...([['Search everything', 'Ctrl K'], ['New spec', 'Ctrl Shift N'], ['New session', 'Ctrl T'], ['Show or hide sessions', 'Ctrl J'], ['Show or hide the sidebar', 'Ctrl B'], ['Next in Input', 'Ctrl Tab']] as const).flatMap(([what, key]) => [h('dt', { text: what }), h('dd', {}, h('kbd', { text: key }))]),
+        ...([['Search everything', 'Ctrl K'], ['New spec', 'Ctrl Shift N'], ['New session', 'Ctrl T'], ['Show or hide sessions', 'Ctrl J'], ['Show or hide the sidebar', 'Ctrl B'], ['Find in an artifact or chat', 'Ctrl F'], ['Next in Input', 'Ctrl Tab']] as const).flatMap(([what, key]) => [h('dt', { text: what }), h('dd', {}, h('kbd', { text: key }))]),
       ),
     ),
   );
@@ -436,7 +447,7 @@ window.addEventListener('resize', () => refitAll());
 window.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  const inTerm = (document.activeElement as HTMLElement | null)?.closest('.term');
+  const inTerm = (document.activeElement as HTMLElement | null)?.closest('.term:not(.chat)');
   if (k === 'k' && !inTerm) palette(pane);
   else if (k === 't' && !e.shiftKey) {
     const it = selectedItem();
@@ -471,6 +482,7 @@ api.on((e: MainEvent) => {
   switch (e.kind) {
     case 'board': {
       state.board = e.board;
+      moveTabDrafts();
       if (state.sel?.kind === 'item') void pane.syncPhase();
       render();
       break;
@@ -539,20 +551,40 @@ api.on((e: MainEvent) => {
     case 'toast':
       toast(e.text);
       break;
+    case 'last-sessions':
+      setLast(e.list);
+      break;
     case 'limits':
       setLimits(e.view);
+      break;
+    case 'confirm-exit':
+      void confirmExit(e.text);
+      break;
+    case 'error':
+      errorToast(e.text, e.note);
+      break;
+    case 'zoom':
+      zoomed(e.factor);
       break;
   }
 });
 
 fillIcons();
 initReminders(() => renderExplorer());
+initShortcuts();
+initShell();
+initFind();
+pruneDrafts();
 void initUsage();
 
 void (async () => {
   state.wipLimit = (await api.settings()).wipLimit ?? 3;
   state.board = await api.board();
-  for (const t of await api.tabs()) addTab(t);
+  setLast(await api.lastSessions());
+  for (const t of await api.tabs()) {
+    addTab(t);
+    if (t.ui !== 'chat') void replayTerm(t.tab);
+  }
   // Start where it needs me: the first spec that asks; else nothing selected.
   const first = entries().find((x) => x.state === 'asks' && x.kind === 'item');
   if (first) select({ kind: 'item', id: first.id });

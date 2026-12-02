@@ -9,6 +9,7 @@ import { HOOK_MARK, statusLineCommand } from './hookInstall';
 import { UsageScanner } from './usageScan';
 import { nodeFs } from './nodeFs';
 import { addWorktree, commitAll, pendingChanges, repoDiff, worktrees } from './git';
+import { scanFiles } from './secrets';
 import { Store, type FsAdapter } from './store';
 import { refId } from './items';
 import { runCli } from '../cli/cli';
@@ -719,6 +720,65 @@ describe('live diff', () => {
     expect(log).toContain('src/b.txt');
     expect(log).not.toContain('.work');
   });
+
+  it('SEC-1: the secret scan sees every pending change, whatever git config or file kind hides it', async () => {
+    const repo = tmp('git-scan');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    const pw = ['Tr0ub4', 'dor&3x'].join('');
+    const line = `const password = "${pw}";\n`;
+    const found = async () => scanFiles((await pendingChanges(repo)).scan).map((x) => `${x.file}:${x.line}`).sort();
+    // No commit yet: there is no diff to read.
+    writeFileSync(path.join(repo, 'first.ts'), line);
+    expect(await found()).toEqual(['first.ts:1']);
+    await git(repo, 'add', 'first.ts');
+    expect(await found()).toEqual(['first.ts:1']);
+    for (const f of ['a.ts', 'gone.ts', 'hidden.ts', 'ä b.ts']) writeFileSync(path.join(repo, f), 'one\n');
+    writeFileSync(path.join(repo, '.gitattributes'), 'hidden.ts -diff\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    await git(repo, 'config', 'diff.noprefix', 'true');
+    await git(repo, 'config', 'diff.mnemonicPrefix', 'true');
+
+    writeFileSync(path.join(repo, 'a.ts'), `one\ntwo\n${line}`);
+    writeFileSync(path.join(repo, 'ä b.ts'), `one\r\n${line}`);
+    writeFileSync(path.join(repo, 'hidden.ts'), `one\n${line}`);
+    writeFileSync(path.join(repo, 'utf16.txt'), Buffer.from(`\ufeff${line}`, 'utf16le'));
+    mkdirSync(path.join(repo, 'new'));
+    writeFileSync(path.join(repo, 'new', 'x.ts'), line);
+    writeFileSync(path.join(repo, 'new', '.env'), 'A=1\n');
+    writeFileSync(path.join(repo, 'bin.dat'), Buffer.from([0, 1, 2]));
+    rmSync(path.join(repo, 'gone.ts'));
+    const all = ['a.ts:3', 'hidden.ts:2', 'new/.env:null', 'new/x.ts:1', 'utf16.txt:1', 'ä b.ts:2'].sort();
+    expect(await found()).toEqual(all);
+    // Staged first, then taken out of the working tree's diff: still new.
+    await git(repo, 'rm', '-q', '--cached', 'a.ts');
+    expect(await found()).toEqual([...all.filter((x) => x !== 'a.ts:3'), 'a.ts:3'].sort());
+  }, 30_000);
+
+  it('SEC-1: a commit is refused before anything is staged, and again when a file changed after the look', async () => {
+    const repo = tmp('git-refuse');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'base');
+    writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+    const status = () => new Promise<string>((res) => execFile('git', ['status', '--porcelain'], { cwd: repo }, (_e, out) => res(String(out))));
+    expect(await commitAll(repo, 'm', () => 'no')).toEqual({ ok: false, error: 'no' });
+    expect(await status()).toBe(' M a.txt\n');
+    const seen: string[] = [];
+    const late = await commitAll(repo, 'm', (scan, staged) => {
+      if (!staged) writeFileSync(path.join(repo, 'a.txt'), 'three\n');
+      seen.push(`${staged}:${scan.map((f) => f.lines.map((l) => l.text).join('|')).join()}`);
+      return staged ? 'changed' : null;
+    });
+    expect(late).toEqual({ ok: false, error: 'changed' });
+    expect(seen).toEqual(['false:two', 'true:three']);
+    expect((await commitAll(repo, 'm', () => null)).ok).toBe(true);
+  }, 30_000);
 
   it('commits when .gitignore already ignores .work/ (the usual setup), deleted files too', async () => {
     const repo = tmp('git-commit-ignored');

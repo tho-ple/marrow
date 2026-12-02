@@ -4,6 +4,7 @@
  * the agent reads (core/workflows.ts). The report is what I look at instead of code and logs.
  */
 import { autonomy, EVIDENCE, newNode, validate, type Evidence, type NodeKind, type ReportRow, type Show, type Stop, type WfNode, type Workflow } from '../core/workflows';
+import type { CheckApproval } from '../core/checkPins';
 import type { WorkflowFile, WorkflowView } from '../shared/api';
 import { api, h } from './dom';
 import { confirmBox, modal, toast } from './ui';
@@ -339,7 +340,7 @@ export function workflowReport(o: { item: string; repo: string; w: WorkflowView;
       r.source === 'cockpit'
         ? h('span.tag.wf-who.cockpit', { text: 'Marrow re-ran it', title: r.run ?? '' })
         : r.source === 'agent'
-          ? h('span.tag.wf-who', { text: r.run ? 'agent says · not re-run yet' : 'agent says', title: r.run ? 'Marrow re-runs it when the agent is through' : 'No command: the agent’s word and its evidence' })
+          ? h('span.tag.wf-who', { text: r.run ? 'agent says · not re-run yet' : 'agent says', title: r.run ? (w.approval ? 'Marrow re-runs it once you approved the commands' : 'Marrow re-runs it when the agent is through') : 'No command: the agent’s word and its evidence' })
           : null;
     const out = r.output
       ? h('details.wf-out', { open: failing }, h('summary', { text: `output of ${r.run}` }), h('pre', { text: r.output || '(nothing)' }))
@@ -361,18 +362,45 @@ export function workflowReport(o: { item: string; repo: string; w: WorkflowView;
   return h(
     'div.wf-report',
     {},
+    w.approval ? approvalBox(o.item, w, w.approval) : null,
     h(
       'div.wf-report-head',
       {},
       h('span.small', {}, h('a', { href: '#', text: w.name, title: w.rel, onclick: (e: MouseEvent) => (e.preventDefault(), o.openDoc(w.rel)) }), ` · ${w.autonomy}`),
       h('span.spacer'),
       w.verifiedAt ? h('span.muted.small', { text: `re-run ${new Date(w.verifiedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` }) : null,
-      w.rows.some((r) => r.run) || w.hidden
+      !w.approval && (w.rows.some((r) => r.run) || w.hidden)
         ? h('button.mini.wf-verify', { text: w.verifying ? 'running…' : 're-run checks', disabled: w.verifying, onclick: () => void api.verifyWorkflow(o.item) })
         : null,
     ),
     rows.length ? h('ul.wf-rows', {}, rows) : h('p.muted.small', { text: w.total ? 'Nothing to show yet.' : 'This workflow has no checks.' }),
     w.hidden ? h('p.muted.small.wf-hidden', { text: `${w.hidden} more check${w.hidden === 1 ? '' : 's'} out of sight: your workflow shows ${w.hidden === 1 ? 'it' : 'them'} only when ${w.hidden === 1 ? 'it fails' : 'they fail'}.` }) : null,
+  );
+}
+
+/** Characters that could hide part of a command (controls, bidi and zero-width) become visible. */
+const visible = (s: string) =>
+  s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00a0\u00ad\u061c\u115f\u1160\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ufe00-\ufe0f\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+/** SAFE-1: check commands I haven't agreed to. Shown in full, because yes means they run on this PC. */
+function approvalBox(item: string, w: WorkflowView, a: CheckApproval): HTMLElement {
+  const text = (id: string) => w.rows.find((r) => r.id === id)?.text ?? id;
+  const cmd = (cls: string, label: string, run: string | null) => h('div.wf-cmd', { class: cls }, h('span.wf-cmd-label', { text: label }), run === null ? h('span.muted', { text: 'none' }) : h('code', { text: visible(run) }));
+  const row = (c: CheckApproval['changes'][number]) =>
+    h('li', { 'data-id': c.id }, h('div.wf-cmd-check', { text: text(c.id) }), a.why === 'new' || c.old === c.now ? cmd('same', 'runs', c.now) : [cmd('old', 'was', c.old), cmd('new', 'now', c.now)]);
+  const differ = a.changes.filter((c) => a.why === 'new' || c.old !== c.now);
+  // Only the order moved: there is nothing to set side by side, so show them all.
+  const shown = differ.length ? differ : a.changes;
+  const same = a.changes.filter((c) => !shown.includes(c));
+  const none = a.changes.every((c) => c.now === null);
+  return h(
+    'section.wf-approve',
+    {},
+    h('strong', { text: a.why === 'changed' ? 'The checks changed since you approved them' : 'Marrow has not run these checks before' }),
+    h('p.muted.small', { text: none ? 'All check commands were taken out.' : `They run on this PC, in ${w.folder}. Nothing runs until you approve.` }),
+    h('ul', {}, shown.map(row)),
+    same.length ? h('details', {}, h('summary', { text: `${same.length} unchanged` }), h('ul', {}, same.map(row))) : null,
+    h('div.row', {}, h('button.mini.primary.wf-approve-run', { text: none ? 'Approve' : 'Approve and run', disabled: w.verifying, onclick: () => void api.verifyWorkflow(item, a.hash) })),
   );
 }
 

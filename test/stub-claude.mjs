@@ -12,12 +12,13 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '-p') {
-  if (args.length === 1) {
+  // Flags and their values aside (--tools ""), no prompt argument means it comes on stdin.
+  if (args.length === 1 || args[1].startsWith('--')) {
     // Prompt on stdin (the commit draft): answer like Claude might, fenced, so the cleanup is exercised.
     let input = '';
     process.stdin.setEncoding('utf8');
     for await (const d of process.stdin) input += d;
-    if (process.env.COCKPIT_STUB_LOG) appendFileSync(process.env.COCKPIT_STUB_LOG, JSON.stringify({ session: 'print', prompt: input, cwd: process.cwd(), ticket: null, phase: null }) + '\n');
+    if (process.env.COCKPIT_STUB_LOG) appendFileSync(process.env.COCKPIT_STUB_LOG, JSON.stringify({ session: 'print', prompt: input, cwd: process.cwd(), ticket: null, phase: null, args, env: { DISABLE_TELEMETRY: process.env.DISABLE_TELEMETRY ?? null, CLAUDE_CODE_ENABLE_TELEMETRY: process.env.CLAUDE_CODE_ENABLE_TELEMETRY ?? null, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ?? null } }) + '\n');
     process.stdout.write(/commit message/i.test(input) ? '```\nAdd the export button\n\nOrders can be downloaded as CSV.\n```\n' : 'bug\n');
   } else process.stdout.write('bug\n');
   process.exit(0);

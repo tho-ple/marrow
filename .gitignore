@@ -6,3 +6,5 @@ test-results/
 playwright-report/
 # COCKPIT-3: the onboarding zip `npm run bundle` writes
 cockpit-*.zip
+# what `npm run installer` writes
+release/

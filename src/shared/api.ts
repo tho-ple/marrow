@@ -1,7 +1,13 @@
 import type { Lane } from '../core/board';
+import type { FileChange } from '../core/checkpoints';
+import type { LastSession } from '../core/lastOpen';
+import type { Snippet } from '../core/search';
+import type { Version } from '../core/history';
+import type { DiffRow } from '../core/lineDiff';
 import type { DiffFile } from '../core/diff';
 import type { DocSize } from '../core/docsPane';
 import type { Detail } from '../core/items';
+import type { AlwaysRule } from '../core/permissionText';
 import type { Heading } from '../core/render';
 import type { ArchiveView, BoardView } from '../core/store';
 import type { TaskFront } from '../core/task';
@@ -13,6 +19,8 @@ import type { NextStep } from '../core/flow';
 import type { RateLimits } from '../core/limits';
 import type { UsageSummary } from '../core/usage';
 import type { Workflow, WorkflowStatus } from '../core/workflows';
+import type { CheckApproval } from '../core/checkPins';
+import type { SecretsView } from '../core/secrets';
 
 export interface TabInfo {
   tab: string;
@@ -22,6 +30,8 @@ export interface TabInfo {
   item: string | null;
   /** CHAT-1: a Claude session shown as a chat (Agent SDK) rather than a terminal. */
   ui?: 'chat' | 'terminal';
+  /** A chat's Claude session, once it has an id. */
+  session?: string | null;
 }
 
 /** CHAT-1: a block of an assistant message as the chat shows it. */
@@ -40,13 +50,34 @@ export type ChatEvent =
   | { t: 'delta'; id: string; text: string }
   | { t: 'assistant'; id: string; blocks: ChatBlock[] }
   | { t: 'tool-result'; toolId: string; text: string; error: boolean }
-  | { t: 'permission'; req: string; tool: string; input: Record<string, unknown>; reason: string | null; canAlways: boolean }
+  | ChatPermission
+  /** A resumed session's past messages, shown above everything live; `note` says what is missing. */
+  | { t: 'history'; events: ChatEvent[]; earlier: boolean; note: string | null }
   | { t: 'permission-done'; req: string; decision: 'allow' | 'deny' | 'always' }
   | { t: 'busy'; busy: boolean }
   | { t: 'result'; ok: boolean; ms: number; error: string | null }
+  /** UNDO-1: the turn of prompt `id` changed files. */
+  | { t: 'turn-files'; id: string; files: number }
   | { t: 'mode'; mode: PermissionMode }
   | { t: 'error'; text: string }
   | { t: 'exit' };
+
+export interface ChatPermission {
+  t: 'permission';
+  req: string;
+  tool: string;
+  input: Record<string, unknown>;
+  reason: string | null;
+  canAlways: boolean;
+  /** What "Always allow" would save, when it is offered. */
+  always: AlwaysRule[];
+  /** Why this deserves a second look (core/risk.ts). */
+  risk: string[];
+  /** Not to be approved with a single keystroke: risky, or the CLI says so. */
+  careful: boolean;
+  /** Write: the file that is there now; text null when it can't be compared (too big, binary). */
+  overwrites: { text: string | null } | null;
+}
 
 export interface ChatAnswer {
   decision: 'allow' | 'deny' | 'always';
@@ -68,6 +99,42 @@ export interface OpenClaude {
   title?: string;
   /** CHAT-1: open as a terminal even when chats are the default. */
   terminal?: boolean;
+}
+
+/** FIND-1: a place in an artifact. */
+export interface DocHit {
+  item: string;
+  key: string;
+  rel: string;
+  /** 0-based source line. */
+  line: number;
+  snippet: Snippet;
+}
+/** FIND-1: a session in which it was said. */
+export interface ChatHit {
+  id: string;
+  name: string;
+  key: string | null;
+  cwd: string;
+  at: string;
+  live: boolean;
+  hits: Array<{ who: 'me' | 'claude'; snippet: Snippet }>;
+}
+
+export interface UndoPreview {
+  files: FileChange[];
+  now: string;
+  /** Other sessions at work in the same folder: their changes go too. */
+  others: string[];
+}
+
+/** HIST-1: an older version of an artifact, against what is there now. */
+export interface DocVersion {
+  rows: DiffRow[];
+  html: string;
+  /** The artifact isn't in the repo any more. */
+  gone: boolean;
+  same: boolean;
 }
 
 export interface PaneDoc {
@@ -128,6 +195,8 @@ export interface OverviewView extends Overview {
   handoff: { rel: string; next: string | null; open: string | null } | null;
   /** The work item's own docs (relative to the repo). */
   docs: string[];
+  /** HIST-1: artifacts that were there once and can be brought back. */
+  lost: string[];
   /** What the work item is about: spec "In short", or the ticket when there is no spec. HTML is sanitized by the renderer. */
   brief: {
     source: 'spec' | 'ticket' | 'none';
@@ -168,6 +237,10 @@ export interface WorkflowView extends WorkflowStatus {
   rel: string;
   /** Cockpit is re-running the check commands right now. */
   verifying: boolean;
+  /** SAFE-1: the check commands are not what I agreed to; none runs until I say so. */
+  approval: CheckApproval | null;
+  /** Where the commands run. */
+  folder: string;
 }
 
 /** A code reference in a doc, as the renderer found it. */
@@ -194,6 +267,12 @@ export interface DiffView {
   scope: DiffScope;
   /** Files not committed yet (without .work/): what the proposed commit holds. */
   pending: number;
+  /** How many of them the commit takes: without the ones I left out. */
+  chosen: number;
+  /** GIT-1: changes I threw away and can bring back, newest first. */
+  discarded: Array<{ id: string; at: string; paths: string[] }>;
+  /** SEC-1: possible secrets in what isn't committed yet. */
+  secrets: SecretsView | null;
 }
 
 export type DiffScope = 'next' | 'branch';
@@ -203,6 +282,8 @@ export interface CommitDraft {
   message: string | null;
   /** The changes moved on since the draft: it may no longer fit. */
   stale: boolean;
+  /** SEC-1: possible secrets, so nothing was sent; their token approves a draft. */
+  secrets?: SecretsView;
   /** Why there is no message (claude not reachable, nothing to commit…). */
   error?: string;
 }
@@ -236,7 +317,13 @@ export type MainEvent =
   /** A step ended with code not committed: a commit is proposed for review. */
   | { kind: 'commit-proposed'; item: string; files: number }
   | { kind: 'toast'; text: string }
-  | { kind: 'limits'; view: LimitsView };
+  | { kind: 'last-sessions'; list: LastSession[] }
+  | { kind: 'limits'; view: LimitsView }
+  /** Exit was chosen while sessions run: ask, then answer with exitAnswer. */
+  | { kind: 'confirm-exit'; text: string }
+  /** Something failed; it is in errors.log. `note`: a whole sentence, shown as it is. */
+  | { kind: 'error'; text: string; note?: boolean }
+  | { kind: 'zoom'; factor: number };
 
 /** What the preload script exposes as `window.cockpit`. */
 export interface CockpitApi {
@@ -265,7 +352,13 @@ export interface CockpitApi {
   isRunning(tab: string): Promise<boolean>;
   closeTab(tab: string): Promise<void>;
   sendPrompt(tab: string, text: string): Promise<void>;
-  resume(session: string): Promise<TabInfo | null>;
+  resume(session: string, focus?: boolean): Promise<TabInfo | null>;
+  /** FIND-1. searchChats gives null when a newer search took over. */
+  searchDocs(q: string): Promise<DocHit[]>;
+  searchChats(q: string): Promise<ChatHit[] | null>;
+  /** LAST-1: sessions that were open when Marrow closed, still on offer. */
+  lastSessions(): Promise<LastSession[]>;
+  forgetLast(ids: string[]): Promise<void>;
   tabs(): Promise<TabInfo[]>;
 
   // work items
@@ -303,14 +396,23 @@ export interface CockpitApi {
 
   // docs pane
   paneDocs(item: string): Promise<PaneDoc[]>;
+  docHistory(item: string, rel: string): Promise<{ versions: Version[]; canRestore: boolean }>;
+  docVersion(item: string, rel: string, id: string): Promise<DocVersion | null>;
+  restoreDoc(item: string, rel: string, id: string): Promise<boolean>;
+  /** UNDO-1: what undoing the turn of a prompt would do; null when there is no snapshot. */
+  chatUndoPreview(tab: string, id: string): Promise<UndoPreview | null>;
+  chatUndo(tab: string, id: string, now: string): Promise<{ ok: boolean; error?: string; back?: string }>;
   readDoc(item: string, rel: string): Promise<OpenedDoc | null>;
   markRead(item: string, rel: string): Promise<void>;
   why(item: string, rel: string, line: string, section: string | null): Promise<WhyAnswer | null>;
-  diff(item: string, scope?: DiffScope): Promise<DiffView>;
+  diff(item: string, scope?: DiffScope, excluded?: string[]): Promise<DiffView>;
+  /** GIT-1: throws a pending change away, with a copy kept for a week; undiscard brings it back. */
+  discard(item: string, paths: string[]): Promise<{ ok: boolean; error?: string; id?: string }>;
+  undiscard(item: string, id: string): Promise<{ ok: boolean; error?: string }>;
   /** The drafted message; `redraft` asks Claude again even if the draft still fits. */
-  commitDraft(item: string, redraft?: boolean): Promise<CommitDraft>;
+  commitDraft(item: string, redraft?: boolean, approved?: string, excluded?: string[]): Promise<CommitDraft>;
   /** Commits all that isn't committed yet in the work item's repo (.work/ stays out). */
-  commit(item: string, message: string): Promise<{ ok: boolean; error?: string; hash?: string }>;
+  commit(item: string, message: string, approved?: string, excluded?: string[]): Promise<{ ok: boolean; error?: string; hash?: string; secrets?: SecretsView | null }>;
   overview(item: string): Promise<OverviewView | null>;
   /** Runs one of my own steps (steps.yaml) in a new Claude tab. */
   runStep(item: string, id: string): Promise<TabInfo | null>;
@@ -325,12 +427,23 @@ export interface CockpitApi {
   deleteWorkflow(file: string): Promise<boolean>;
   /** Snapshots the workflow into the item and starts it in a new Claude tab. */
   runWorkflow(item: string, file: string): Promise<TabInfo | null>;
-  /** Re-runs the check commands of the item's workflow. */
-  verifyWorkflow(item: string): Promise<void>;
+  /** Re-runs the check commands of the item's workflow; `approved` pins the commands with that hash first. */
+  verifyWorkflow(item: string, approved?: string): Promise<void>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
   openInEditor(item: string, rel: string, line: number | null): Promise<void>;
   editorName(): Promise<string | null>;
   watchDiff(item: string | null): void;
   openExternal(url: string): Promise<void>;
   showFile(item: string, rel: string): Promise<void>;
+
+  // the app's shell
+  /** The question is on screen (main stops waiting for a sign of life). */
+  exitAsked(): void;
+  exitAnswer(ok: boolean): void;
+  /** One step in (1) or out (-1); 0 is 100%. */
+  zoom(dir: number): void;
+  reportError(where: string, message: string, stack: string): void;
+  showErrorLog(): Promise<void>;
+  /** What a terminal printed lately, for a window that had to reload. */
+  ptyBacklog(tab: string): Promise<string>;
 }

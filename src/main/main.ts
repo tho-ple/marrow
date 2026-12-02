@@ -1,23 +1,33 @@
 import { exec, execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, appendFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray } from 'electron';
 import { changedLines, docSize, isChangedSinceRead, type ReadState } from '../core/docsPane';
-import { branchAhead, commitAll, currentBranch, defaultBase, initRepo, isGitRepo, pendingChanges, repoDiff, repoFiles, addWorktree, worktrees } from '../core/git';
+import { branchAhead, commitAll, currentBranch, defaultBase, discardFiles, initRepo, isGitRepo, pendingChanges, repoDiff, repoFiles, addWorktree, worktrees } from '../core/git';
 import { featureStrip, featureTitle, parseFeatures, SPECKIT_DIR, SPECKIT_MARKER } from '../core/speckit';
-import { cleanDraft, commitPrompt, hashText } from '../core/commit';
+import { cleanDraft, commitPrompt, DRAFT_ARGS, hashText } from '../core/commit';
+import { checkCommands, commandsHash, needsApproval, parsePins, type CheckCmd, type CheckPins } from '../core/checkPins';
+import { findingKey, maskDiff, scanFiles, secretsView } from '../core/secrets';
+import { blockedReason } from '../core/network';
+import { quietEnv } from '../core/privacy';
 import { addRequirements, diffMentions, findSymbolLine, mentionsViaTests, resolvePath } from '../core/coderefs';
 import { buildOverview, orderDocs, section } from '../core/overview';
 import { buildBrief, gistOf } from '../core/brief';
-import { installHook } from '../core/hookFile';
+import { installHook, uninstallHook } from '../core/hookFile';
 import { HOOK_MARK, hookCommand, statusLineCommand } from '../core/hookInstall';
 import { installStatusLine } from '../core/hookFile';
 import type { RateLimits } from '../core/limits';
 import { summarize } from '../core/usage';
 import { UsageScanner } from '../core/usageScan';
 import { planIntake } from '../core/intake';
+import { History } from '../core/history';
+import { lineDiff } from '../core/lineDiff';
+import { Checkpoints, cleanCheckpoints } from '../core/checkpoints';
+import { startLastOpen, updateLastOpen, type LastOpen } from '../core/lastOpen';
+import { findInChat, findInDoc, queryWords, Transcripts } from '../core/search';
 import { nodeFs } from '../core/nodeFs';
 import { renderDoc } from '../core/render';
 import { assignProcesses, resumeCommand, type ProcInfo } from '../core/sessions';
@@ -50,10 +60,15 @@ import {
 import { watchTree } from '../core/watch';
 import { parseTrace, why } from '../core/why';
 import type { ChatAnswer, PermissionMode, CommitDraft, DiffScope, DiffView, LimitsView, MainEvent, OpenClaude, OpenedDoc, OverviewView, PaneDoc, RefQuery, ResolvedRef, Settings, TabInfo, WorkflowFile, WorkflowView } from '../shared/api';
+import type { SecretsView } from '../core/secrets';
+import type { ChatHit, DocHit } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { editorCommand, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
-import { Chat, chatAvailable, sdkQuery } from './chat';
+import { Chat, chatAvailable, sdkHistory, sdkQuery } from './chat';
+import { ErrorGate, errorText, formatEntry, writeEntry } from '../core/crashLog';
+import { exitQuestion, type Running } from '../core/exitQuestion';
+import { BAR, clampZoom, DEFAULT_SIZE, nextZoom, parseWindowState, visibleBounds, zoomKey } from '../core/windowState';
 
 // NAME-1: the name people see. Internals (data folder, cockpit-cli, COCKPIT_* vars) keep theirs (D1).
 const APP_NAME = 'Marrow';
@@ -80,15 +95,27 @@ function guardNetwork(): void {
   const ses = session.defaultSession;
   ses.setSpellCheckerEnabled(false);
   ses.webRequest.onBeforeRequest((details, cb) => {
-    if (/^(file|devtools|data|blob|chrome-error):/i.test(details.url)) return cb({});
-    void appendFile(blockedLog, `${new Date().toISOString()} ${details.method} ${details.url}\n`).catch(() => {});
+    const reason = blockedReason(details.url, process.platform === 'win32');
+    if (!reason) return cb({});
+    void appendFile(blockedLog, `${new Date().toISOString()} ${details.method} ${details.url}${reason === 'not local' ? '' : ` (${reason})`}\n`).catch(() => {});
     cb({ cancel: true });
   });
 }
 
+// ---------- uninstall ----------
+
+// The uninstaller asks for this: Marrow's hook and status line leave Claude's settings, nothing else.
+const removeHookOnly = process.argv.includes('--remove-hook');
+if (removeHookOnly) {
+  const file = process.env.COCKPIT_CLAUDE_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json');
+  // A test run (own data folder) only touches a settings file it was given.
+  const mine = existsSync(file) && (!testMode || !!process.env.COCKPIT_CLAUDE_SETTINGS);
+  void (mine ? uninstallHook(file) : Promise.resolve()).catch(() => {}).finally(() => process.exit(0));
+}
+
 // ---------- single instance, window, tray ----------
 
-if (!app.requestSingleInstanceLock()) {
+if (!removeHookOnly && !app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
@@ -109,24 +136,30 @@ function showWindow(): void {
 const appIcon = () => nativeImage.createFromPath(path.join(__dirname, 'icons', 'marrow.ico'));
 
 function createWindow(): void {
+  const shown = !process.argv.includes('--hidden');
+  const primary = screen.getPrimaryDisplay();
+  const areas = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)].map((d) => d.workArea);
+  const opening = { ...DEFAULT_SIZE, ...visibleBounds(windowState.bounds, areas) };
   win = new BrowserWindow({
-    width: 1500,
-    height: 950,
+    ...opening,
     title: APP_NAME,
     icon: appIcon(),
     backgroundColor: brand.background,
     // CHROME-1 / D4: no native title bar; the top bar is the title bar, Windows' own buttons stay.
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: brand.background, symbolColor: brand.foreground, height: 40 },
-    show: !process.argv.includes('--hidden'),
+    titleBarOverlay: { color: brand.background, symbolColor: brand.foreground, height: Math.round(BAR * windowState.zoom) },
+    show: shown,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
       spellcheck: false,
+      zoomFactor: windowState.zoom,
     },
   });
+  keepWindowState(win, shown, opening);
+  watchRenderer(win);
   const wc = win.webContents;
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -134,6 +167,11 @@ function createWindow(): void {
     if (input.type === 'keyDown' && input.key === 'F12') {
       wc.toggleDevTools();
       e.preventDefault();
+    }
+    const z = input.type === 'keyDown' ? zoomKey(input) : null;
+    if (z !== null) {
+      e.preventDefault();
+      setZoom(nextZoom(windowState.zoom, z));
     }
   });
   // X hides to the tray; Exit in the tray menu quits (ATT-3).
@@ -162,6 +200,174 @@ function createWindow(): void {
   }
 }
 
+// ---------- window size, place and zoom ----------
+
+const windowFile = path.join(dataDir, 'window.json');
+const windowState = parseWindowState(((): string | null => {
+  try {
+    return readFileSync(windowFile, 'utf8');
+  } catch {
+    return null;
+  }
+})());
+let windowTimer: NodeJS.Timeout | undefined;
+let windowSaved = JSON.stringify(windowState);
+
+function saveWindowState(): void {
+  clearTimeout(windowTimer);
+  windowTimer = undefined;
+  const text = JSON.stringify(windowState);
+  if (text === windowSaved) return;
+  try {
+    writeFileSync(windowFile, text);
+    windowSaved = text;
+  } catch {
+    /* the next start opens as the last one did */
+  }
+}
+
+function keepWindowState(w: BrowserWindow, shown: boolean, asked: { width: number; height: number }): void {
+  // Maximized over its normal place, so restoring it goes back there. maximize() also shows, so a
+  // hidden start waits for its first show.
+  if (windowState.maximized) {
+    if (shown) w.maximize();
+    else w.once('show', () => w.maximize());
+  }
+  // At a scaled display Windows opens it a few pixels larger than asked. Saved as it is, it would
+  // grow with every start; so what it added is taken off again.
+  const got = w.getNormalBounds();
+  const extra = (a: number, b: number) => (a > b && a - b <= 16 ? a - b : 0);
+  const grown = { width: extra(got.width, asked.width), height: extra(got.height, asked.height) };
+  const note = () => {
+    // Minimized or in the tray it has no place of its own.
+    if (w.isDestroyed() || w.isMinimized() || !w.isVisible()) return;
+    const b = w.getNormalBounds();
+    windowState.bounds = { ...b, width: b.width - grown.width, height: b.height - grown.height };
+    windowState.maximized = w.isMaximized();
+    windowTimer ??= setTimeout(saveWindowState, 500);
+  };
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize', 'close'] as const) w.on(ev as 'resize', note);
+  // Windows is shutting down: no question, no tray.
+  w.on('session-end', () => {
+    quitting = true;
+    saveWindowState();
+  });
+  w.webContents.on('did-finish-load', () => w.webContents.setZoomFactor(windowState.zoom));
+}
+
+function setZoom(factor: number): void {
+  if (!win || win.isDestroyed()) return;
+  windowState.zoom = clampZoom(factor);
+  win.webContents.setZoomFactor(windowState.zoom);
+  // The Windows buttons stay as tall as the top bar.
+  win.setTitleBarOverlay({ color: brand.background, symbolColor: brand.foreground, height: Math.round(BAR * windowState.zoom) });
+  windowTimer ??= setTimeout(saveWindowState, 500);
+  send({ kind: 'zoom', factor: windowState.zoom });
+}
+
+// ---------- errors: a log on this PC, and a note in the window ----------
+
+const errorLog = path.join(dataDir, 'errors.log');
+const errorGate = new ErrorGate();
+/** A note for a window that isn't there (yet). */
+let errorNote: { text: string; note?: boolean } | null = null;
+let rendererReady = false;
+
+function report(where: string, e: unknown, toast = true): void {
+  const t = errorText(e);
+  const g = errorGate.take(where, t, Date.now());
+  if (!g.log) return;
+  writeEntry(errorLog, formatEntry(new Date().toISOString(), where, t, g.repeated));
+  console.error(`${where}:`, t.stack || t.message);
+  if (!toast || !g.toast || quitting) return;
+  const line = t.message.split('\n')[0];
+  const text = line.length > 180 ? `${line.slice(0, 179)}…` : line;
+  if (rendererReady) send({ kind: 'error', text });
+  else errorNote ??= { text };
+}
+
+process.on('uncaughtException', (e) => report('main', e));
+process.on('unhandledRejection', (e) => report('main', e));
+app.on('child-process-gone', (_e, d) => {
+  if (quitting || d.reason === 'clean-exit' || d.reason === 'killed') return;
+  report('process', `The ${d.type} process ended (${d.reason}, code ${d.exitCode}).`);
+});
+
+let lastReload = 0;
+
+/** The window's page can crash; the sessions live here, so it loads again and shows them. */
+function watchRenderer(w: BrowserWindow): void {
+  const wc = w.webContents;
+  wc.on('did-start-loading', () => (rendererReady = false));
+  wc.on('did-finish-load', () => {
+    rendererReady = true;
+    if (errorNote) send({ kind: 'error', ...errorNote });
+    errorNote = null;
+  });
+  wc.on('render-process-gone', (_e, d) => {
+    rendererReady = false;
+    if (quitting || d.reason === 'clean-exit') return;
+    report('window', `The window's page ended (${d.reason}, code ${d.exitCode}).`, false);
+    if (Date.now() - lastReload > 60_000) {
+      lastReload = Date.now();
+      errorNote = { text: 'The window crashed and was loaded again. Your sessions kept running.', note: true };
+      setImmediate(() => !w.isDestroyed() && wc.reload());
+      return;
+    }
+    // Again so soon: not in a loop, I decide.
+    void dialog
+      .showMessageBox({ type: 'warning', title: APP_NAME, message: `${APP_NAME}'s window crashed again.`, detail: 'Your sessions keep running.', buttons: ['Load again', 'Show log', 'Close'], cancelId: 2, noLink: true })
+      .then(({ response }) => {
+        if (response === 1) shell.showItemInFolder(errorLog);
+        if (response !== 2 && !w.isDestroyed()) wc.reload();
+      });
+  });
+  wc.on('preload-error', (_e, _p, err) => report('preload', err));
+  w.on('unresponsive', () => report('window', 'The window does not respond.', false));
+}
+
+// ---------- Exit ----------
+
+const EXIT_WAIT_MS = 3000;
+/** The question that is out; `shown` once the window says it is on screen. */
+let askedExit: { shown: boolean } | null = null;
+
+function running(): Running[] {
+  const cards = store.view(ownTabs()).cards;
+  const of = (kind: Running['kind'], tab: string, title: string, busy = false): Running => {
+    const s = cards.find((c) => c.session.tab === tab)?.session;
+    const status = s?.status === 'needs-input' || s?.status === 'working' ? s.status : busy ? 'working' : 'ready';
+    return { kind, name: s?.name ?? title, status };
+  };
+  return [
+    ...[...chats.values()].filter((c) => c.chat.alive).map((c) => of('claude', c.chat.tab, c.title, c.chat.busy)),
+    ...[...ptys.values()].filter((p) => p.alive).map((p) => of(p.kind, p.tab, p.title)),
+  ];
+}
+
+function quitNow(): void {
+  quitting = true;
+  app.quit();
+}
+
+/** Exit in the tray menu: asks when it would end something. Any other way to quit doesn't ask. */
+async function exitApp(): Promise<void> {
+  const text = exitQuestion(running());
+  if (!text || !win || win.isDestroyed()) return quitNow();
+  showWindow();
+  const asked = (askedExit = { shown: false });
+  send({ kind: 'confirm-exit', text });
+  await new Promise((r) => setTimeout(r, EXIT_WAIT_MS));
+  // The page shows it (or was already answered): it waits for me, however long.
+  if (askedExit !== asked || asked.shown || quitting) return;
+  askedExit = null;
+  // A page that hangs or is gone can't ask, so Windows does: Exit always works.
+  const { response } = await dialog.showMessageBox({ type: 'question', title: APP_NAME, message: `Exit ${APP_NAME}?`, detail: text, buttons: ['End all and exit', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true });
+  if (response === 0) quitNow();
+}
+// Test runs trigger the tray's Exit.
+if (testMode) (globalThis as { __cockpitExit?: () => Promise<void> }).__cockpitExit = exitApp;
+
 function createTray(): void {
   tray = new Tray(appIcon());
   tray.setToolTip(APP_NAME);
@@ -171,17 +377,23 @@ function createTray(): void {
       { type: 'separator' },
       {
         label: 'Exit',
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
+        click: () => void exitApp(),
       },
     ]),
   );
   tray.on('click', showWindow);
 }
 
+/** The end of what each terminal printed, for a window that has to load again. */
+const backlog = new Map<string, string>();
+const BACKLOG = 200_000;
+
 function send(e: MainEvent): void {
+  if (e.kind === 'pty-data') {
+    const all = (backlog.get(e.tab) ?? '') + e.data;
+    // Cut well past the limit, so not every byte copies it all.
+    backlog.set(e.tab, all.length > 2 * BACKLOG ? all.slice(-BACKLOG) : all);
+  } else if (e.kind === 'pty-exit') backlog.delete(e.tab);
   if (win && !win.isDestroyed()) win.webContents.send('event', e);
 }
 
@@ -216,7 +428,7 @@ const loadQuery = sdkQuery();
 const wantsChat = (o: OpenClaude) => !o.terminal && (settings.sessionUi ?? (process.env.COCKPIT_CLAUDE && !process.env.COCKPIT_CHAT_STUB ? 'terminal' : 'chat')) === 'chat' && chatAvailable(claudePath());
 
 function chatInfo(c: { chat: Chat; title: string; item: string | null }): TabInfo {
-  return { tab: c.chat.tab, kind: 'claude', title: c.title, cwd: c.chat.cwd, item: c.item, ui: 'chat' };
+  return { tab: c.chat.tab, kind: 'claude', title: c.title, cwd: c.chat.cwd, item: c.item, ui: 'chat', session: c.chat.sessionId };
 }
 
 function openChat(o: OpenClaude, focus = true): TabInfo {
@@ -236,6 +448,7 @@ function openChat(o: OpenClaude, focus = true): TabInfo {
       dataDir,
       claudePath: claudePath(),
       queryFn: loadQuery,
+      historyFn: sdkHistory(),
       emit: (t, ev, n) => send({ kind: 'chat', tab: t, ev, n }),
       exited: (t) => {
         send({ kind: 'pty-exit', tab: t, code: 0 });
@@ -260,6 +473,27 @@ function openChat(o: OpenClaude, focus = true): TabInfo {
   return info;
 }
 
+// ---------- sessions open last time (LAST-1) ----------
+
+const lastOpenFile = path.join(dataDir, 'open-sessions.json');
+let lastOpen: LastOpen | null = null;
+let lastOpenWrite: Promise<void> = Promise.resolve();
+function saveLastOpen(next: LastOpen): void {
+  if (JSON.stringify(next) === JSON.stringify(lastOpen)) return;
+  const offered = lastOpen?.last.length;
+  lastOpen = next;
+  lastOpenWrite = lastOpenWrite.then(() => nodeFs.writeFile(lastOpenFile, JSON.stringify(next, null, 2))).catch(() => {});
+  if (offered !== next.last.length) send({ kind: 'last-sessions', list: next.last });
+}
+/** Closing Marrow ends its sessions: what was open is what it was before that. */
+function keepOpen(): void {
+  if (quitting || !lastOpen) return;
+  const own = ownTabs();
+  // Without a prompt there is no conversation to go back to.
+  const open = store.liveSessions().filter((s) => s.tab && own.has(s.tab) && s.firstPrompt);
+  saveLastOpen(updateLastOpen(lastOpen, open.map((s) => ({ id: s.id, name: s.firstPrompt!, cwd: s.cwd, item: store.itemOfSession(s), at: s.updatedAt }))));
+}
+
 let boardTimer: NodeJS.Timeout | undefined;
 function pushBoard(): void {
   if (boardTimer) return;
@@ -268,6 +502,7 @@ function pushBoard(): void {
     // A session started anywhere may run next to work items the board doesn't know yet.
     for (const x of store.liveSessions()) discoverAround(x.cwd);
     const board = store.view(ownTabs());
+    keepOpen();
     send({ kind: 'board', board });
     tray?.setToolTip(board.needsMe > 0 ? `${APP_NAME} · ${board.needsMe} need${board.needsMe === 1 ? 's' : ''} me` : APP_NAME);
     afterBoard();
@@ -510,6 +745,31 @@ async function specKitFeatures(): Promise<Array<{ repo: string; dir: string; tit
   return out;
 }
 
+// ---------- artifact history (HIST-1) ----------
+
+const history = new History(nodeFs, path.join(dataDir, 'history'));
+/** An artifact in the item's own .work folder: the only files a restore writes (spec-kit's are read-only here). */
+function isOwnDoc(item: string, rel: unknown): rel is string {
+  const st = store.item(item);
+  return !!st && typeof rel === 'string' && rel.toLowerCase().startsWith(`.work/${st.ref.key}/`.toLowerCase()) && /^\.work\/[^/\\]+\/[^/\\]+\.md$/i.test(rel) && !/\/task\.md$/i.test(rel);
+}
+async function keepVersion(item: string, rel: string): Promise<void> {
+  const abs = /\/task\.md$/i.test(rel) ? null : itemRepoPath(item, rel);
+  const text = abs ? await nodeFs.readFile(abs) : null;
+  // History is a safety net: it must never get in the way of what it protects.
+  if (text !== null) await history.record(item, rel, text).catch(() => {});
+}
+/** What is there when Marrow starts; changes after that come one by one. */
+async function keepAll(): Promise<void> {
+  for (const id of [...store.items.keys()]) for (const d of await itemDocs(id)) await keepVersion(id, d.rel);
+}
+/** Artifacts that were there once and are gone now. */
+async function lostDocs(item: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const rel of await history.docs(item)) if (isOwnDoc(item, rel) && !existsSync(itemRepoPath(item, rel) ?? '')) out.push(rel);
+  return out;
+}
+
 /** verify.md as I edit it from the overview: what I wrote myself counts as read. */
 async function writeChecks(item: string, abs: string, md: string): Promise<void> {
   await writeFile(abs, md);
@@ -590,7 +850,13 @@ async function runWorkflow(item: string, file: string): Promise<TabInfo | null> 
   const run = itemFile(st, RUN_FILE);
   if (existsSync(run)) await rename(run, itemFile(st, `run-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.log`)).catch(() => {});
   await rm(itemFile(st, VERIFIED_FILE), { force: true });
-  await writeFile(itemFile(st, SNAPSHOT_FILE), snapshotText(r.wf, st.ref.key));
+  const snapshot = snapshotText(r.wf, st.ref.key);
+  // Pinned before the agent can touch the file; as read back, so "unchanged" is exact (SAFE-1).
+  const own = parseSnapshot(snapshot);
+  // Only for a workflow of mine: one that lives in the repo came with it, or an agent wrote it, and
+  // starting it shows me no commands. Its checks wait for my first look.
+  if (path.relative(myWorkflows, path.dirname(path.resolve(file))) === '') await pinChecks(item, checkCommands(own.ok ? own.wf : r.wf));
+  await writeFile(itemFile(st, SNAPSHOT_FILE), snapshot);
   // The workflow says what has to happen: a spec step is in it, or not needed.
   if (st.front.phase === 'spec') await store.moveTo(item, 'work', `workflow ${r.wf.name}`);
   await store.log(item, 'workflow · started', `${r.wf.name} · ${autonomy(r.wf).label}`);
@@ -598,6 +864,16 @@ async function runWorkflow(item: string, file: string): Promise<TabInfo | null> 
 }
 
 const verifying = new Set<string>();
+
+/** SAFE-1: the check commands I agreed to, per item. Here and not in the repo, where the agent writes. */
+const pinsFile = path.join(dataDir, 'check-pins.json');
+let pinsLoad: Promise<CheckPins> | null = null;
+const checkPins = () => (pinsLoad ??= nodeFs.readFile(pinsFile).then(parsePins));
+async function pinChecks(item: string, cmds: CheckCmd[]): Promise<void> {
+  const pins = await checkPins();
+  pins[item] = cmds;
+  await nodeFs.writeFile(pinsFile, JSON.stringify(pins, null, 2));
+}
 
 function runCheck(cmd: string, cwd: string): Promise<Omit<Verified, 'id'>> {
   const t0 = Date.now();
@@ -609,20 +885,34 @@ function runCheck(cmd: string, cwd: string): Promise<Omit<Verified, 'id'>> {
   });
 }
 
-/** Cockpit's own proof: every check with a command runs again where the item's code is. */
-async function verifyWorkflow(item: string): Promise<void> {
+/**
+ * Cockpit's own proof: every check with a command runs again where the item's code is. Only commands
+ * I agreed to: the ones pinned when I started the workflow, or `approved`, the hash of what I just
+ * read and said yes to. The file is read once; what is compared is what runs.
+ */
+async function verifyWorkflow(item: string, approved?: string): Promise<void> {
   const st = store.item(item);
   if (!st || verifying.has(item)) return;
-  const snap = parseSnapshot((await nodeFs.readFile(itemFile(st, SNAPSHOT_FILE))) ?? '');
-  if (!snap.ok) return;
-  const checks = snap.wf.nodes.filter((n) => n.kind === 'check' && n.run);
-  if (!checks.length) return;
-  const rel = `.work/${st.ref.key}/${RUN_FILE}`;
   verifying.add(item);
-  send({ kind: 'doc', item, rel });
+  const rel = `.work/${st.ref.key}/${RUN_FILE}`;
   try {
+    const snap = parseSnapshot((await nodeFs.readFile(itemFile(st, SNAPSHOT_FILE))) ?? '');
+    if (!snap.ok) return;
+    const checks = checkCommands(snap.wf);
+    if (needsApproval((await checkPins())[item], checks)) {
+      if (approved !== commandsHash(checks)) {
+        if (approved) send({ kind: 'toast', text: 'The checks changed again. Nothing ran.' });
+        return;
+      }
+      await pinChecks(item, checks);
+      // Results of other commands say nothing about these.
+      await rm(itemFile(st, VERIFIED_FILE), { force: true });
+      await store.log(item, 'workflow · checks approved', checks.map((c) => c.id).join(', '));
+    }
+    if (!checks.length) return;
+    send({ kind: 'doc', item, rel });
     const results: Verified[] = [];
-    for (const n of checks) results.push({ id: n.id, ...(await runCheck(n.run!, store.folderOf(st))) });
+    for (const c of checks) results.push({ id: c.id, ...(await runCheck(c.run, store.folderOf(st))) });
     await writeFile(itemFile(st, VERIFIED_FILE), JSON.stringify({ at: new Date().toISOString(), results }, null, 2));
     const pass = results.filter((x) => x.ok).length;
     await store.log(item, 'workflow · verified', `${pass}/${results.length} check commands pass`);
@@ -640,18 +930,20 @@ async function workflowView(item: string, working: boolean): Promise<WorkflowVie
   if (text === null) return null;
   const snap = parseSnapshot(text);
   if (!snap.ok) return null;
+  const approval = needsApproval((await checkPins())[item], checkCommands(snap.wf));
   const runAbs = itemFile(st, RUN_FILE);
   const runStat = await stat(runAbs).catch(() => null);
   const evidence = (await readdir(itemFile(st, 'evidence')).catch(() => [] as string[])).map((n) => `.work/${st.ref.key}/evidence/${n}`);
   const status = workflowStatus({
     wf: snap.wf,
     run: parseRun(await nodeFs.readFile(runAbs)),
-    verified: parseVerified(await nodeFs.readFile(itemFile(st, VERIFIED_FILE))),
+    // A result that came with the repo, or belongs to other commands, is not Cockpit's word.
+    verified: approval ? null : parseVerified(await nodeFs.readFile(itemFile(st, VERIFIED_FILE))),
     runChangedAt: runStat ? new Date(runStat.mtimeMs).toISOString() : null,
     evidence,
     working,
   });
-  return { ...status, rel: `.work/${st.ref.key}/${SNAPSHOT_FILE}`, verifying: verifying.has(item) };
+  return { ...status, rel: `.work/${st.ref.key}/${SNAPSHOT_FILE}`, verifying: verifying.has(item), approval, folder: store.folderOf(st) };
 }
 
 /** Once the agent is through, the checks run again by themselves: automated means I don't press anything. */
@@ -659,8 +951,17 @@ async function autoVerify(item: string): Promise<void> {
   const card = store.view(ownTabs()).items.find((c) => c.id === item);
   const working = card?.sessions.some((x) => x.status === 'working') ?? false;
   const v = await workflowView(item, working);
+  if (v?.approval) {
+    // Automated means I'm not looking: say once that it waits for me.
+    if (v.complete && !working && askedFor.get(item) !== v.approval.hash) {
+      askedFor.set(item, v.approval.hash);
+      if (settings.notify && Notification.isSupported()) new Notification({ title: APP_NAME, body: `${store.item(item)?.ref.key}: the checks wait for your approval` }).show();
+    }
+    return;
+  }
   if (v?.needsVerify && !v.verifying) await verifyWorkflow(item);
 }
+const askedFor = new Map<string, string>();
 
 /** With a workflow, the strip is its nodes: the spec first if there is one, my checklist last. The docs stay in Docs. */
 function workflowStrip(base: StripStep[], w: WorkflowView): StripStep[] {
@@ -675,8 +976,9 @@ function workflowHeadlineFor(w: WorkflowView, sessions: Array<{ status: string }
   if (phase === 'done') return null;
   if (live.some((s) => s.status === 'needs-input')) return { tone: 'you', text: 'A session waits for your input', action: 'go-to-session' };
   if (w.verifying) return { tone: 'busy', text: 'Verifying the checks…', action: null };
-  const h = workflowHeadline(w, live.some((s) => s.status === 'working'));
-  const action: Headline['action'] = h.tone === 'done' ? null : live.length ? 'go-to-session' : h.tone === 'busy' ? null : 'start-session';
+  const working = live.some((s) => s.status === 'working');
+  const h = workflowHeadline(w, working, w.approval?.why ?? null);
+  const action: Headline['action'] = w.approval && w.complete && !working && !w.waitingAt ? 'review-checks' : h.tone === 'done' ? null : live.length ? 'go-to-session' : h.tone === 'busy' ? null : 'start-session';
   return { tone: h.tone, text: h.text, action };
 }
 
@@ -705,6 +1007,7 @@ async function overview(item: string): Promise<OverviewView | null> {
     next: card?.next ?? null,
     handoff: handoffDoc ? { rel: handoffDoc.rel, next: html(section(handoffDoc.md, /^next\b/i)), open: html(section(handoffDoc.md, /^open questions?\b/i)) } : null,
     docs: docs.map((d) => d.rel),
+    lost: await lostDocs(item),
     brief: {
       source: brief.source,
       rel: brief.file ? `.work/${st.ref.key}/${brief.file}` : null,
@@ -753,6 +1056,36 @@ const claudeProjects =
   process.env.COCKPIT_CLAUDE_PROJECTS ??
   (testMode ? path.join(dataDir, 'claude-projects') : path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude'), 'projects'));
 const usageScanner = new UsageScanner(claudeProjects);
+
+// ---------- search inside (FIND-1) ----------
+
+const transcripts = new Transcripts(claudeProjects);
+let chatSearch = 0;
+async function searchDocs(q: string): Promise<DocHit[]> {
+  const words = queryWords(q);
+  const out: DocHit[] = [];
+  for (const [id, st] of store.items) for (const d of await itemDocs(id)) for (const hit of findInDoc(d.md, words)) out.push({ item: id, key: st.front.key, rel: d.rel, ...hit });
+  return out.slice(0, 30);
+}
+/** Sessions Marrow knows, newest first. A newer search stops this one: nobody reads its result. */
+async function searchChats(q: string): Promise<ChatHit[] | null> {
+  const n = ++chatSearch;
+  const words = queryWords(q);
+  const live = store.liveSessions();
+  const seen = new Set(live.map((s) => s.id));
+  const all = [...live, ...(await store.closedSessions()).filter((s) => !seen.has(s.id))].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 300);
+  await transcripts.locate();
+  const out: ChatHit[] = [];
+  for (const s of all) {
+    if (n !== chatSearch) return null;
+    const hits = findInChat(await transcripts.said(s.id, () => n === chatSearch), words);
+    const item = store.itemOfSession(s);
+    if (hits.length) out.push({ id: s.id, name: s.firstPrompt ?? s.id.slice(0, 8), key: item ? (store.item(item)?.front.key ?? null) : null, cwd: s.cwd, at: s.updatedAt, live: seen.has(s.id), hits });
+    if (out.length >= 20) break;
+    await new Promise((r) => setImmediate(r));
+  }
+  return n === chatSearch ? out : null;
+}
 
 // ---------- hook install ----------
 
@@ -806,8 +1139,13 @@ async function setupHook(): Promise<void> {
 
 function handle(name: string, fn: (...args: any[]) => unknown): void {
   ipcMain.handle(name, async (_e, ...args) => {
-    await ready;
-    return fn(...args);
+    try {
+      await ready;
+      return await fn(...args);
+    } catch (e) {
+      report(`call ${name}`, e);
+      throw e;
+    }
   });
 }
 
@@ -855,6 +1193,24 @@ function registerIpc(): void {
   handle('chatSend', (tab: string, text: string) => chats.get(tab)?.chat.send(String(text ?? '')));
   handle('chatInterrupt', (tab: string) => chats.get(tab)?.chat.interrupt());
   handle('chatAnswer', (tab: string, req: string, a: ChatAnswer) => chats.get(tab)?.chat.answer(req, a));
+  handle('chatUndoPreview', async (tab: string, id: string) => {
+    const chat = chats.get(tab)?.chat;
+    const p = chat ? await chat.undoPreview(String(id)) : null;
+    if (!chat || !p) return null;
+    const here = chat.cwd.toLowerCase();
+    const others = store.liveSessions().filter((s) => s.id !== chat.sessionId && s.status === 'working' && s.cwd.toLowerCase() === here).map((s) => s.firstPrompt ?? s.id.slice(0, 8));
+    return { ...p, others };
+  });
+  handle('chatUndo', async (tab: string, id: string, now: string) => {
+    const c = chats.get(tab);
+    if (!c) return { ok: false, error: 'The session is closed.' };
+    const r = await c.chat.undo(String(id), String(now));
+    if (r.ok && c.item) {
+      await store.log(c.item, 'undo · files put back');
+      send({ kind: 'diff-changed', item: c.item });
+    }
+    return r;
+  });
   handle('chatMode', (tab: string, mode: PermissionMode) => chats.get(tab)?.chat.setMode(mode));
   handle('chatToTerminal', async (tab: string) => {
     const c = chats.get(tab);
@@ -882,12 +1238,16 @@ function registerIpc(): void {
     if (p?.alive) pasteAndSubmit(p, text);
   });
   handle('tabs', () => [...[...ptys.values()].filter((p) => p.alive).map(tabInfo), ...[...chats.values()].filter((c) => c.chat.alive).map(chatInfo)]);
-  handle('resume', async (id: string) => {
+  handle('searchDocs', (q: string) => searchDocs(String(q ?? '').slice(0, 200)));
+  handle('searchChats', (q: string) => searchChats(String(q ?? '').slice(0, 200)));
+  handle('lastSessions', () => lastOpen?.last ?? []);
+  handle('forgetLast', (ids: string[]) => lastOpen && saveLastOpen({ ...lastOpen, last: lastOpen.last.filter((s) => !ids.includes(s.id)) }));
+  handle('resume', async (id: string, focus?: boolean) => {
     const s = await store.findSession(id);
     if (!s) return null;
     const { args, cwd } = resumeCommand(s);
     const item = store.itemOfSession(s);
-    return openClaude({ cwd, args, item, phase: s.phase, title: `↻ ${s.firstPrompt ?? id.slice(0, 8)}` });
+    return openClaude({ cwd, args, item, phase: s.phase, title: `↻ ${s.firstPrompt ?? id.slice(0, 8)}` }, focus !== false);
   });
 
   handle('startStep', (item: string, prompt?: string) => {
@@ -936,7 +1296,7 @@ function registerIpc(): void {
     return true;
   });
   handle('runWorkflow', (item: string, file: string) => runWorkflow(item, file));
-  handle('verifyWorkflow', (item: string) => verifyWorkflow(item));
+  handle('verifyWorkflow', (item: string, approved?: string) => verifyWorkflow(item, typeof approved === 'string' ? approved : undefined));
   handle('editSteps', async (item: string) => {
     const st = store.item(item);
     const file = (await ownSteps(st?.ref.repo ?? dataDir)).file;
@@ -1001,11 +1361,31 @@ function registerIpc(): void {
   handle('clipboardWrite', (text: string) => clipboard.writeText(String(text)));
 
   handle('paneDocs', (item: string) => paneDocs(item));
+  handle('docHistory', async (item: string, rel: string) => ({ versions: await history.versions(item, String(rel)), canRestore: isOwnDoc(item, rel) }));
+  handle('docVersion', async (item: string, rel: string, id: string) => {
+    const text = await history.read(item, String(rel), String(id));
+    const abs = itemRepoPath(item, rel);
+    if (text === null || !abs) return null;
+    const now = await nodeFs.readFile(abs);
+    return { rows: lineDiff(text, now ?? ''), html: renderDoc(text).html, gone: now === null, same: now === text };
+  });
+  handle('restoreDoc', async (item: string, rel: string, id: string) => {
+    const abs = isOwnDoc(item, rel) ? itemRepoPath(item, rel) : null;
+    const text = abs ? await history.read(item, rel, String(id)) : null;
+    if (!abs || text === null) return false;
+    // What is there now is kept first, so a restore can itself be taken back.
+    await keepVersion(item, rel);
+    await writeChecks(item, abs, text);
+    await keepVersion(item, rel);
+    await store.log(item, 'history · restored', `${path.basename(abs)} as of ${id.slice(0, 13)}`);
+    return true;
+  });
   handle('readDoc', async (item: string, rel: string): Promise<OpenedDoc | null> => {
     const abs = itemRepoPath(item, rel);
     if (!abs || !/\.md$/i.test(abs)) return null;
     const src = await nodeFs.readFile(abs);
     if (src === null) return null;
+    void keepVersion(item, rel);
     const before = readState[readStateKey(abs)];
     const lines = before !== undefined && before !== src ? [...changedLines(before, src)] : [];
     return { rel, ...renderDoc(src, { lines: true }), changedLines: lines, hadRead: before !== undefined, size: docSize(src) };
@@ -1027,11 +1407,21 @@ function registerIpc(): void {
     const doc = /testplan\.md$/i.test(rel) ? 'testplan' : 'spec';
     return why(parseTrace(spec, plan, ticket), doc, line, section);
   });
-  handle('commitDraft', (item: string, redraft?: boolean) => draftCommit(item, redraft === true));
-  handle('commit', async (item: string, message: string) => {
+  handle('commitDraft', (item: string, redraft?: boolean, approved?: string, excluded?: string[]) => draftCommit(item, redraft === true, approved, leftOut(excluded)));
+  handle('commit', async (item: string, message: string, approved?: string, excluded?: string[]) => {
     const st = store.item(item);
     if (!st) return { ok: false, error: 'Unknown work item.' };
-    const r = await commitAll(store.folderOf(st), String(message ?? ''));
+    // SEC-1: the confirmation counts for these findings only; what got staged may hold no others.
+    let seen = new Set<string>();
+    let secrets: SecretsView | null = null;
+    const r = await commitAll(store.folderOf(st), String(message ?? ''), (scan, staged) => {
+      const raw = scanFiles(scan);
+      if (staged) return raw.every((f) => seen.has(findingKey(f, secretsKey))) ? null : 'A file changed while committing and may hold a secret. Nothing was committed.';
+      seen = new Set(raw.map((f) => findingKey(f, secretsKey)));
+      secrets = secretsView(scan, secretsKey);
+      return !secrets || secrets.token === approved ? null : 'Possible secrets: confirm them first.';
+    }, leftOut(excluded));
+    if (!r.ok) return { ...r, secrets };
     if (r.ok) {
       drafts.delete(item);
       await store.log(item, `${st.front.phase} · commit`, `${r.hash} ${String(message).split('\n')[0]}`);
@@ -1040,18 +1430,23 @@ function registerIpc(): void {
     }
     return r;
   });
-  handle('diff', async (item: string, want?: DiffScope): Promise<DiffView> => {
+  handle('discard', (item: string, paths: string[]) => discard(item, leftOut(paths)));
+  handle('undiscard', (item: string, id: string) => undiscard(item, String(id)));
+  handle('diff', async (item: string, want?: DiffScope, excluded?: string[]): Promise<DiffView> => {
     const st = store.item(item);
-    if (!st) return { files: [], note: 'Unknown work item.', base: '', ahead: 0, mentions: {}, scope: 'branch', pending: 0 };
+    if (!st) return { files: [], note: 'Unknown work item.', base: '', ahead: 0, mentions: {}, scope: 'branch', pending: 0, chosen: 0, discarded: [], secrets: null };
     const base = st.front.base || 'main';
-    const pending = (await pendingChanges(store.folderOf(st))).files.length;
+    const all = await pendingChanges(store.folderOf(st));
+    const pending = all.files.length;
+    const out = leftOut(excluded);
+    const next = out.length ? await pendingChanges(store.folderOf(st), out) : all;
     // Something to commit: show what the commit would take, unless I asked for the whole branch.
     const scope: DiffScope = want ?? (pending > 0 ? 'next' : 'branch');
     const d = await repoDiff(store.folderOf(st), scope === 'next' ? 'HEAD' : base);
     // The work item's own docs are what the diff is read against, not part of it.
     const files = d.files.filter((f) => !/^\.work\//.test(f.path));
-    const [docs, all] = await Promise.all([itemDocs(item), filesOf(store.folderOf(st))]);
-    const every = [...new Set([...all, ...files.map((f) => f.path)])];
+    const [docs, repoAll] = await Promise.all([itemDocs(item), filesOf(store.folderOf(st))]);
+    const every = [...new Set([...repoAll, ...files.map((f) => f.path)])];
     const changed = files.map((f) => f.path);
     const found = diffMentions(docs, every, changed);
     // Files no doc names, but a test that the docs name covers them.
@@ -1062,7 +1457,7 @@ function registerIpc(): void {
     addRequirements(found, parseTrace(doc('spec.md'), doc('testplan.md'), doc('ticket.md')));
     const mentions = Object.fromEntries(found);
     const ahead = scope === 'next' ? await branchAhead(store.folderOf(st), base) : d.ahead;
-    return { files, note: d.note, base, ahead, mentions, scope, pending };
+    return { files, note: d.note, base, ahead, mentions, scope, pending, chosen: next.files.length, discarded: await discardedOf(item), secrets: secretsView(next.scan, secretsKey) };
   });
   handle('overview', (item: string) => overview(item));
   handle('resolveRefs', async (item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>> => {
@@ -1104,6 +1499,18 @@ function registerIpc(): void {
   handle('openExternal', async (url: string) => {
     if (typeof url === 'string' && /^(https?:|mailto:)/i.test(url)) await shell.openExternal(url);
   });
+  ipcMain.on('exitAsked', () => askedExit && (askedExit.shown = true));
+  ipcMain.on('exitAnswer', (_e, ok: boolean) => {
+    askedExit = null;
+    if (ok === true) quitNow();
+  });
+  ipcMain.on('zoom', (_e, dir: number) => setZoom(nextZoom(windowState.zoom, Number(dir) || 0)));
+  ipcMain.on('reportError', (_e, where: string, message: string, stack: string) => report(String(where), { message: String(message), stack: String(stack ?? '') }));
+  handle('showErrorLog', () => {
+    if (!existsSync(errorLog)) writeEntry(errorLog, `${new Date().toISOString()} no errors yet\n`);
+    shell.showItemInFolder(errorLog);
+  });
+  handle('ptyBacklog', (tab: string) => (backlog.get(tab) ?? '').slice(-BACKLOG));
   handle('showFile', (item: string, rel: string) => {
     const abs = itemRepoPath(item, rel);
     if (abs) shell.showItemInFolder(abs);
@@ -1115,30 +1522,37 @@ function registerIpc(): void {
 /** Drafted messages per work item, with the hash of the changes they were drafted from. */
 const drafts = new Map<string, { hash: string; message: string }>();
 const drafting = new Map<string, Promise<CommitDraft>>();
+/** Approvals of found secrets hold for this run only, and stand for values without holding them. */
+const secretsKey = randomBytes(32);
 
 function runClaudeOnStdin(input: string): Promise<string | null> {
   const { file, pre } = claudeCommand();
   return new Promise((resolve) => {
-    const child = execFile(file, [...pre, '-p'], { windowsHide: true, timeout: 120_000, cwd: os.homedir(), maxBuffer: 4 * 1024 * 1024 }, (err, out) =>
+    const child = execFile(file, [...pre, ...DRAFT_ARGS], { env: quietEnv(process.env), windowsHide: true, timeout: 120_000, cwd: os.homedir(), maxBuffer: 4 * 1024 * 1024 }, (err, out) =>
       resolve(err ? null : String(out)),
     );
     child.stdin?.end(input);
   });
 }
 
-/** The message for what isn't committed yet: the cached one while the changes are the same. */
-function draftCommit(item: string, redraft: boolean): Promise<CommitDraft> {
+/**
+ * The message for what isn't committed yet: the cached one while the changes are the same. With a
+ * possible secret in them nothing goes to Claude unless I approved exactly those findings.
+ */
+function draftCommit(item: string, redraft: boolean, approved?: string, excluded: string[] = []): Promise<CommitDraft> {
   const running = drafting.get(item);
-  if (running && !redraft) return running;
+  if (running && !redraft && !approved) return running;
   const p = (async (): Promise<CommitDraft> => {
     const st = store.item(item);
     if (!st) return { message: null, stale: false, error: 'Unknown work item.' };
-    const ch = await pendingChanges(store.folderOf(st));
+    const ch = await pendingChanges(store.folderOf(st), excluded);
     if (ch.files.length === 0) return { message: null, stale: false, error: 'Nothing to commit.' };
     const hash = hashText(`${ch.files.join('\n')}\n${ch.diff}`);
     const have = drafts.get(item);
     if (have && have.hash === hash && !redraft) return { message: have.message, stale: false };
-    const out = await runClaudeOnStdin(commitPrompt({ key: st.ref.key, title: st.front.title, ...ch }));
+    const secrets = secretsView(ch.scan, secretsKey);
+    if (secrets && secrets.token !== approved) return { message: have?.message ?? null, stale: !!have, secrets };
+    const out = await runClaudeOnStdin(commitPrompt({ key: st.ref.key, title: st.front.title, files: ch.files, stat: ch.stat, diff: maskDiff(ch.diff) }));
     const message = out === null ? null : cleanDraft(out);
     if (!message) return { message: have?.message ?? null, stale: !!have, error: 'Claude could not draft a message; write one yourself.' };
     drafts.set(item, { hash, message });
@@ -1146,6 +1560,66 @@ function draftCommit(item: string, redraft: boolean): Promise<CommitDraft> {
   })().finally(() => drafting.delete(item));
   drafting.set(item, p);
   return p;
+}
+
+// ---------- discarded changes (GIT-1) ----------
+
+const leftOut = (x: unknown): string[] => (Array.isArray(x) ? x.filter((p): p is string => typeof p === 'string' && p !== '') : []);
+
+/** What I threw away, so it can come back for a week: where the copy is, and what was left after. */
+interface Discarded {
+  id: string;
+  at: string;
+  paths: string[];
+  then: string;
+  now: string;
+}
+const discardsFile = path.join(dataDir, 'discards.json');
+async function readDiscards(): Promise<Record<string, Discarded[]>> {
+  try {
+    return JSON.parse((await nodeFs.readFile(discardsFile)) ?? '{}') as Record<string, Discarded[]>;
+  } catch {
+    return {};
+  }
+}
+async function changeDiscards(item: string, fn: (list: Discarded[]) => Discarded[]): Promise<void> {
+  const all = await readDiscards();
+  const week = Date.now() - 7 * 86_400_000;
+  all[item] = fn(all[item] ?? []).filter((d) => Date.parse(d.at) > week).slice(-20);
+  await nodeFs.writeFile(discardsFile, JSON.stringify(all, null, 2));
+}
+const discardedOf = async (item: string) => ((await readDiscards())[item] ?? []).map(({ id, at, paths }) => ({ id, at, paths })).reverse();
+/** One store per folder: the same for its whole life, so a discard can come back after a restart. */
+const discardStore = (folder: string) => Checkpoints.open(folder, path.join(dataDir, 'checkpoints', `discard-${hashText(folder.toLowerCase())}`));
+
+async function discard(item: string, paths: string[]): Promise<{ ok: boolean; error?: string; id?: string }> {
+  const st = store.item(item);
+  if (!st) return { ok: false, error: 'Unknown work item.' };
+  const folder = store.folderOf(st);
+  const c = await discardStore(folder).catch(() => null);
+  const then = c ? await c.take(30_000) : null;
+  // No copy, no discard: this is the only place the change exists.
+  if (!c || !then) return { ok: false, error: 'Could not keep a copy, so nothing was discarded.' };
+  const r = await discardFiles(folder, paths);
+  const now = await c.take(30_000);
+  const id = `d${Date.now().toString(36)}`;
+  if (now && r.paths.length) await changeDiscards(item, (l) => [...l, { id, at: new Date().toISOString(), paths: r.paths, then, now }]);
+  if (r.ok) await store.log(item, 'changes · discarded', r.paths.join(', '));
+  send({ kind: 'diff-changed', item });
+  return { ok: r.ok, error: r.error, id };
+}
+
+async function undiscard(item: string, id: string): Promise<{ ok: boolean; error?: string }> {
+  const st = store.item(item);
+  const d = (await readDiscards())[item]?.find((x) => x.id === id);
+  const c = st ? await discardStore(store.folderOf(st)).catch(() => null) : null;
+  if (!st || !d || !c) return { ok: false, error: 'That copy is gone.' };
+  const r = await c.restore(d.then, d.now, d.paths);
+  if (!r.ok) return r;
+  await changeDiscards(item, (l) => l.filter((x) => x.id !== id));
+  await store.log(item, 'changes · brought back', d.paths.join(', '));
+  send({ kind: 'diff-changed', item });
+  return r;
 }
 
 /** A step ended: if it left code not committed, draft the commit and offer it for review. */
@@ -1212,6 +1686,7 @@ async function ownWorktree(item: string): Promise<{ ok: boolean; folder?: string
 // ---------- start ----------
 
 const ready = app.whenReady().then(async () => {
+  if (removeHookOnly) return;
   guardNetwork();
   nativeTheme.themeSource = 'dark';
   Menu.setApplicationMenu(null);
@@ -1221,6 +1696,7 @@ const ready = app.whenReady().then(async () => {
   } catch {
     readState = {};
   }
+  lastOpen = startLastOpen(await nodeFs.readFile(lastOpenFile), Date.now());
   await store.load();
   store.watch();
   await discoverItems();
@@ -1228,6 +1704,7 @@ const ready = app.whenReady().then(async () => {
   store.on((e) => {
     if (e.kind === 'changed') pushBoard();
     else if (e.kind === 'doc') {
+      void keepVersion(e.item, e.rel);
       send({ kind: 'doc', item: e.item, rel: e.rel });
       void refreshUnread(e.item);
       if (e.rel.endsWith(`/${RUN_FILE}`)) void autoVerify(e.item);
@@ -1256,6 +1733,9 @@ const ready = app.whenReady().then(async () => {
   app.on('before-quit', stopLimits);
   createWindow();
   createTray();
+  // After the window: the board comes first.
+  setTimeout(() => void keepAll().catch(() => {}), 1500);
+  void cleanCheckpoints(path.join(dataDir, 'checkpoints'));
   if (!testMode || process.env.COCKPIT_HOTKEY) {
     globalShortcut.register('Control+Alt+K', () => (win?.isVisible() && win.isFocused() ? win.hide() : showWindow()));
   }
@@ -1265,11 +1745,20 @@ const ready = app.whenReady().then(async () => {
     setTimeout(() => void checkLiveness(), 3000);
   }
 });
+// Nothing on screen would say so: a start that failed must not stay behind without a window.
+void ready.catch((e) => {
+  if (win) return;
+  report('start', e);
+  if (!testMode) dialog.showErrorBox(APP_NAME, `${APP_NAME} could not start: ${(e as Error)?.message ?? e}\n\nDetails: ${errorLog}`);
+  app.exit(1);
+});
 registerIpc();
 
 app.on('second-instance', showWindow);
 app.on('before-quit', () => {
   quitting = true;
+  saveWindowState();
+  if (app.isReady()) session.defaultSession.flushStorageData();
   for (const p of ptys.values()) if (p.alive) p.proc.kill();
   for (const c of chats.values()) c.chat.close();
   store.close();

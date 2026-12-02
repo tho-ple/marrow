@@ -27,7 +27,18 @@ function readJson(file: string): StatusFile | null {
 function writeAtomic(file: string, data: unknown): void {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  renameSync(tmp, file);
+  // Windows refuses it for the moment Marrow has the file open; a lost status would stay wrong.
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(tmp, file);
+    } catch (e) {
+      if (i >= 8) {
+        rmSync(tmp, { force: true });
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
 }
 
 function run(raw: string): void {

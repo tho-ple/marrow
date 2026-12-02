@@ -1,8 +1,11 @@
-import DOMPurify from 'dompurify';
 import { renderDoc } from '../core/render';
-import type { ChatBlock, ChatEvent, PermissionMode } from '../shared/api';
-import { api, h } from './dom';
+import { lineDiff, type DiffRow } from '../core/lineDiff';
+import type { ChatBlock, ChatEvent, ChatPermission, PermissionMode } from '../shared/api';
+import { $, api, h } from './dom';
+import { composerKey, saveDraft, textDraft } from './drafts';
 import { icon, type IconName } from './icons';
+import { sanitize } from './sanitize';
+import { undoDialog } from './undo';
 
 /**
  * CHAT-1: a Claude session as a chat, after t3code: a centred lane of messages, tool calls as
@@ -10,7 +13,7 @@ import { icon, type IconName } from './icons';
  * the composer as a rounded card with the slash commands, the permission mode and send / stop.
  */
 
-const md = (text: string) => DOMPurify.sanitize(renderDoc(text).html);
+const md = (text: string) => sanitize(renderDoc(text).html);
 const base = (p: unknown) => String(p ?? '').split(/[\\/]/).pop() ?? '';
 
 interface ChatView {
@@ -31,6 +34,8 @@ interface ChatView {
   /** Number of the next event to apply; null while the log loads (live events wait). */
   next: number | null;
   early: Array<{ ev: ChatEvent; n: number }>;
+  /** Before this moment the keyboard answers nothing: I may not have seen the card yet. */
+  armedAt: number;
 }
 
 const views = new Map<string, ChatView>();
@@ -59,6 +64,8 @@ export function composer(o: {
   onStop?: () => void;
   onMode?: (m: PermissionMode) => void;
   extra?: HTMLElement | null;
+  /** Where unsent text is kept; a chat's composer finds its own session. */
+  draftKey?: string;
 }): Composer {
   let commands = o.commands ?? [];
   let busy = false;
@@ -68,6 +75,14 @@ export function composer(o: {
   const input = h('textarea.composer-input', { rows: 1, placeholder: o.placeholder, spellcheck: false }) as HTMLTextAreaElement;
   const menu = h('ul.cmd-menu.hidden', { role: 'listbox' });
   const modeBtn = o.onMode ? (h('button.composer-pill', { type: 'button', title: '' }) as HTMLButtonElement) : null;
+  /** Keeps what I typed; a session that got its id meanwhile takes it over from the tab. */
+  let keptAs: string | null = null;
+  const keep = () => {
+    const key = o.draftKey ?? composerKey(input);
+    if (keptAs && keptAs !== key) saveDraft(keptAs, null);
+    keptAs = key;
+    if (key) saveDraft(key, input.value || null);
+  };
   const send = h('button.composer-send', { type: 'button', title: 'Send (Enter)', 'aria-label': 'Send' }) as HTMLButtonElement;
 
   const grow = () => {
@@ -108,6 +123,7 @@ export function composer(o: {
     menu.classList.add('hidden');
     grow();
     drawSend();
+    keep();
     input.focus();
   };
   const submit = () => {
@@ -117,6 +133,7 @@ export function composer(o: {
       return;
     }
     input.value = '';
+    keep();
     grow();
     drawMenu();
     drawSend();
@@ -126,6 +143,7 @@ export function composer(o: {
     grow();
     drawMenu();
     drawSend();
+    keep();
   });
   input.addEventListener('keydown', (e) => {
     if (shown.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -148,6 +166,10 @@ export function composer(o: {
     h('div.composer-body', {}, input),
     h('div.composer-foot', {}, modeBtn, o.extra ?? null, h('span.spacer'), h('span.composer-hint', { text: '/ for commands' }), send),
   );
+  if (o.draftKey) {
+    input.value = textDraft(o.draftKey);
+    requestAnimationFrame(grow);
+  }
   drawMode();
   drawSend();
   return {
@@ -191,6 +213,7 @@ export function createChat(tab: string, host: HTMLElement, onOpenChanges: () => 
     onOpenChanges,
     next: null,
     early: [],
+    armedAt: 0,
   };
   v.composer = composer({
     placeholder: 'Ask Claude, or / for a command or skill…',
@@ -224,7 +247,10 @@ export function chatEvent(tab: string, ev: ChatEvent, n: number): void {
 }
 
 export function focusChat(tab: string): void {
-  views.get(tab)?.composer.focus();
+  const v = views.get(tab);
+  if (!v) return;
+  v.composer.focus();
+  arm(v);
 }
 
 export function disposeChat(tab: string): void {
@@ -277,9 +303,18 @@ function apply(v: ChatView, ev: ChatEvent): void {
     }
     case 'permission':
       v.pending.append(permissionCard(v, ev));
+      if (v.pending.children.length === 1) arm(v);
       break;
-    case 'permission-done':
-      v.pending.querySelector(`[data-req="${ev.req}"]`)?.remove();
+    case 'permission-done': {
+      const card = v.pending.querySelector(`[data-req="${ev.req}"]`);
+      const focused = card?.contains(document.activeElement);
+      card?.remove();
+      if (focused) v.composer.focus();
+      arm(v);
+      break;
+    }
+    case 'history':
+      v.lane.prepend(history(v, ev));
       break;
     case 'busy':
       v.busy = ev.busy;
@@ -298,6 +333,13 @@ function apply(v: ChatView, ev: ChatEvent): void {
       for (const r of v.lane.querySelectorAll('.tool.running')) r.classList.remove('running');
       break;
     }
+    case 'turn-files': {
+      const ends = v.lane.querySelectorAll('.turn-end');
+      const end = ends[ends.length - 1];
+      const n = `${ev.files} file${ev.files === 1 ? '' : 's'}`;
+      end?.append(h('button.link.small.turn-undo', { text: `Undo ${n}`, title: 'Put the files back as they were before this prompt', onclick: () => void undoDialog(v.tab, ev.id) }));
+      break;
+    }
     case 'mode':
       v.mode = ev.mode;
       v.composer.setMode(ev.mode);
@@ -314,6 +356,17 @@ function apply(v: ChatView, ev: ChatEvent): void {
       v.composer.input.placeholder = 'This session has ended. Resume it from Open… to go on.';
       break;
   }
+}
+
+/** What was said before the session was resumed: the same rows, apart from everything live. */
+function history(v: ChatView, ev: Extract<ChatEvent, { t: 'history' }>): HTMLElement {
+  const box = h('div.chat-history', {}, ev.earlier ? h('div.chat-note', { text: 'Earlier messages not shown' }) : null);
+  const past: ChatView = { ...v, lane: box, msgs: new Map(), tools: new Map(), busy: false };
+  for (const e of ev.events) apply(past, e);
+  for (const r of box.querySelectorAll('.tool.running')) r.classList.remove('running');
+  if (ev.note) box.append(h('div.chat-note', { text: ev.note }));
+  box.append(h('div.turn-end', {}, h('span', { text: 'Resumed' })));
+  return box;
 }
 
 function message(v: ChatView, id: string) {
@@ -342,6 +395,40 @@ function block(v: ChatView, b: ChatBlock): HTMLElement {
   return row;
 }
 
+/** What a file tool changes, line by line; null when the call says nothing about it. */
+function changeRows(tool: string, i: Record<string, unknown>, before: string | null = null): DiffRow[] | null {
+  const lines = (text: unknown, kind: 'add' | 'del') => String(text ?? '').split('\n').filter((l, n, a) => l || a.length > 1).map((l): DiffRow => ({ kind, text: l }));
+  if (tool === 'NotebookEdit') {
+    const cell = i.cell_id ? `cell ${i.cell_id}` : 'a cell';
+    const head = (text: string): DiffRow => ({ kind: 'gap', text });
+    return i.edit_mode === 'delete' ? [head(`deletes ${cell}`)] : [head(i.edit_mode === 'insert' ? `new cell${i.cell_id ? ` after ${i.cell_id}` : ''}` : `replaces ${cell}`), ...lines(i.new_source, 'add')];
+  }
+  if (!(tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write') || (i.old_string === undefined && i.content === undefined && !i.edits)) return null;
+  if (tool === 'Write' && before !== null) return lineDiff(before, String(i.content ?? ''));
+  const edits = (Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string ?? '', new_string: i.new_string ?? i.content ?? '' }]) as Array<{ old_string: string; new_string: string }>;
+  return edits.flatMap((e) => [...lines(e.old_string, 'del'), ...lines(e.new_string, 'add')]);
+}
+
+const MARK = { add: '+ ', del: '- ', ctx: '  ', gap: '⋯ ' };
+
+/** The rows as a scrolling box; past `max` the rest waits behind a button. */
+export function diffBox(rows: DiffRow[], max = Infinity): HTMLElement {
+  const line = (r: DiffRow) => h('div.dl', { class: r.kind === 'add' || r.kind === 'del' ? r.kind : `muted ${r.kind}`, text: MARK[r.kind] + r.text });
+  const box = h('div.tool-diff', {}, ...rows.slice(0, max).map(line));
+  if (rows.length > max)
+    box.append(
+      h('button.link.small.diff-more', {
+        type: 'button',
+        text: `Show all ${rows.length} lines`,
+        onclick: (e: MouseEvent) => {
+          (e.currentTarget as HTMLElement).remove();
+          box.append(...rows.slice(max).map(line));
+        },
+      }),
+    );
+  return box;
+}
+
 /** One line per tool call; it opens to what was sent and what came back. */
 function toolRow(v: ChatView, b: Extract<ChatBlock, { type: 'tool' }>): HTMLElement {
   const i = b.input;
@@ -358,15 +445,10 @@ function toolRow(v: ChatView, b: Extract<ChatBlock, { type: 'tool' }>): HTMLElem
     : b.name === 'TodoWrite' ? ['check', 'Updated the plan', '', false]
     : ['chevron', b.name, '', false];
   const detail = h('div.tool-detail');
-  if ((b.name === 'Edit' || b.name === 'MultiEdit' || b.name === 'Write') && (i.old_string !== undefined || i.content !== undefined || i.edits)) {
-    const edits = (Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string ?? '', new_string: i.new_string ?? i.content ?? '' }]) as Array<{ old_string: string; new_string: string }>;
+  const rows = b.name === 'NotebookEdit' ? null : changeRows(b.name, i);
+  if (rows) {
     detail.append(
-      h('div.tool-diff', {},
-        ...edits.flatMap((e) => [
-          ...String(e.old_string).split('\n').filter((l, n, a) => l || a.length > 1).map((l) => h('div.dl.del', { text: `- ${l}` })),
-          ...String(e.new_string).split('\n').filter((l, n, a) => l || a.length > 1).map((l) => h('div.dl.add', { text: `+ ${l}` })),
-        ]),
-      ),
+      diffBox(rows),
       h('button.link.small', { text: 'See it in changes', onclick: (e: MouseEvent) => (e.stopPropagation(), v.onOpenChanges()) }),
     );
   } else if (b.name === 'TodoWrite' && Array.isArray(i.todos)) {
@@ -383,22 +465,89 @@ function toolRow(v: ChatView, b: Extract<ChatBlock, { type: 'tool' }>): HTMLElem
   return row;
 }
 
-function permissionCard(v: ChatView, ev: Extract<ChatEvent, { t: 'permission' }>): HTMLElement {
+// ---------- answering by keyboard ----------
+
+function arm(v: ChatView, ms = 500): void {
+  v.armedAt = performance.now() + ms;
+}
+window.addEventListener('focus', () => views.forEach((v) => arm(v)));
+
+/** The card's first answer keys: Ctrl+Enter, Ctrl+Backspace, Ctrl+Shift+Enter; a question's digits and Enter. */
+function onKey(e: KeyboardEvent): void {
+  if (e.altKey || e.metaKey || e.isComposing || $('modal-root').childElementCount) return;
+  const v = [...views.values()].find((x) => x.el.checkVisibility({ visibilityProperty: true }));
+  if (!v) return;
+  const at = document.activeElement as HTMLElement | null;
+  const field = at?.closest<HTMLInputElement>('input, textarea, select, [contenteditable]');
+  if (field && !v.el.contains(field)) return;
+  const swallow = () => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const card = v.pending.firstElementChild as HTMLElement | null;
+  const inComposer = at === v.composer.input;
+  const empty = !v.composer.input.value.trim() && ![...v.pending.querySelectorAll<HTMLInputElement>('.perm-note')].some((n) => n.value.trim());
+  const ctrlEnter = e.ctrlKey && e.key === 'Enter';
+  // Enter in an empty composer stops Claude: an allow that came twice, or too early, must not.
+  if (ctrlEnter && inComposer && !v.composer.input.value.trim()) swallow();
+  if (!card || !empty) return;
+  const ready = !e.repeat && performance.now() >= v.armedAt;
+  const act = ctrlEnter ? (e.shiftKey ? 'always' : 'allow') : e.ctrlKey && !e.shiftKey && e.key === 'Backspace' ? 'deny' : null;
+  if (act) {
+    swallow();
+    const btn = card.querySelector<HTMLButtonElement>(`[data-act="${act}"]`);
+    if (!ready || !btn || btn.disabled) return;
+    if (act === 'allow' && card.classList.contains('careful') && at !== btn) {
+      btn.focus();
+      arm(v, 300);
+    } else btn.click();
+    return;
+  }
+  // A held Enter must not press the button it just reached.
+  if (at?.tagName === 'BUTTON' && card.contains(at)) {
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) swallow();
+    return;
+  }
+  if (!card.classList.contains('ask-card') || e.ctrlKey || e.shiftKey || (field && !inComposer)) return;
+  if (e.key === 'Enter') {
+    swallow();
+    if (ready) card.dispatchEvent(new Event('ask-enter'));
+  } else if (/^[1-9]$/.test(e.key) && ready) {
+    const opt = card.querySelectorAll<HTMLButtonElement>('.ask-q.current .ask-opt')[Number(e.key) - 1];
+    if (!opt) return;
+    swallow();
+    opt.click();
+  }
+}
+document.addEventListener('keydown', onKey, true);
+
+const kbd = (text: string) => h('kbd', { text });
+
+function permissionCard(v: ChatView, ev: ChatPermission): HTMLElement {
   const answer = (decision: 'allow' | 'deny' | 'always', extra: { message?: string; answers?: Record<string, string> } = {}) => void api.chatAnswer(v.tab, ev.req, { decision, ...extra });
   const i = ev.input;
   // A question from Claude: its options, then one answer for all.
   if (ev.tool === 'AskUserQuestion' && Array.isArray(i.questions)) {
     const qs = i.questions as Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean }>;
     const chosen = new Map<string, Set<string>>();
-    const ok = h('button.primary', { text: 'Answer', disabled: true, onclick: () => answer('allow', { answers: Object.fromEntries([...chosen].map(([q, s]) => [q, [...s].join(', ')])) }) }) as HTMLButtonElement;
-    return h(
+    const ok = h('button.primary', { 'data-act': 'allow', disabled: true, onclick: () => answer('allow', { answers: Object.fromEntries([...chosen].map(([q, s]) => [q, [...s].join(', ')])) }) }, 'Answer', kbd('↵')) as HTMLButtonElement;
+    // The digits pick for one question at a time: the first that has no answer yet.
+    const open = () => qs.findIndex((x) => !chosen.get(x.question)?.size);
+    const current = (n: number) => card.querySelectorAll('.ask-q').forEach((el, k) => el.classList.toggle('current', k === n));
+    const card = h(
       'div.ask-card',
-      { 'data-req': ev.req },
+      {
+        'data-req': ev.req,
+        'onask-enter': () => {
+          if (!ok.disabled) ok.click();
+          else current(open());
+        },
+      },
       ...qs.map((q) =>
         h('div.ask-q', {},
           h('div.ask-title', {}, q.header ? h('span.tag', { text: q.header }) : null, h('strong', { text: q.question })),
           h('div.ask-opts', {},
-            ...q.options.map((opt) =>
+            ...q.options.map((opt, n) =>
               h('button.ask-opt', {
                 type: 'button',
                 title: opt.description ?? '',
@@ -410,20 +559,27 @@ function permissionCard(v: ChatView, ev: Extract<ChatEvent, { t: 'permission' }>
                   chosen.set(q.question, set);
                   const box = (e.currentTarget as HTMLElement).parentElement!;
                   for (const b of box.children) b.classList.toggle('on', set.has((b as HTMLElement).dataset.label ?? ''));
-                  ok.disabled = qs.some((x) => !(chosen.get(x.question)?.size));
+                  ok.disabled = open() >= 0;
+                  current(q.multiSelect || open() < 0 ? qs.indexOf(q) : open());
                 },
                 'data-label': opt.label,
-              }, h('span', { text: opt.label }), opt.description ? h('span.muted.small', { text: opt.description }) : null),
+              }, h('span', { text: opt.label }, n < 9 ? kbd(String(n + 1)) : null), opt.description ? h('span.muted.small', { text: opt.description }) : null),
             ),
           ),
         ),
       ),
-      h('div.ask-actions', {}, h('button', { text: 'Skip', onclick: () => answer('deny', { message: 'The user skipped the question.' }) }), ok),
+      h('div.ask-actions', {}, h('button', { 'data-act': 'deny', onclick: () => answer('deny', { message: 'The user skipped the question.' }) }, 'Skip', kbd('Ctrl ⌫')), ok),
     );
+    current(0);
+    return card;
   }
   const plan = ev.tool === 'ExitPlanMode' && typeof i.plan === 'string';
+  const always = ev.canAlways && !plan;
+  const runs = ev.tool === 'Bash' || ev.tool === 'PowerShell';
+  const rows = changeRows(ev.tool, i, ev.overwrites?.text ?? null);
   const what =
-    ev.tool === 'Bash' ? h('pre.perm-cmd', { text: String(i.command ?? '') })
+    runs ? h('pre.perm-cmd', { text: String(i.command ?? '') })
+    : rows ? changeView(ev, rows)
     : plan ? (() => {
         const d = h('div.markdown.perm-plan');
         d.innerHTML = md(String(i.plan));
@@ -435,14 +591,30 @@ function permissionCard(v: ChatView, ev: Extract<ChatEvent, { t: 'permission' }>
   note.addEventListener('keydown', (e) => e.key === 'Enter' && note.value.trim() && answer('deny', { message: note.value.trim() }));
   return h(
     'div.perm-card',
-    { 'data-req': ev.req },
-    h('div.perm-head', {}, h('span.dot.s-needs-input'), h('strong', { text: plan ? 'Claude has a plan' : `Claude wants to ${ev.tool === 'Bash' ? 'run a command' : ev.tool === 'Edit' || ev.tool === 'Write' || ev.tool === 'MultiEdit' ? 'change a file' : `use ${ev.tool}`}` }), ev.reason ? h('span.muted.small', { text: ev.reason }) : null),
+    { 'data-req': ev.req, class: `${ev.risk.length ? 'risky' : ''} ${ev.careful ? 'careful' : ''}` },
+    h('div.perm-head', {}, h('span.dot.s-needs-input'), h('strong', { text: plan ? 'Claude has a plan' : `Claude wants to ${runs ? 'run a command' : rows ? 'change a file' : `use ${ev.tool}`}` }), ev.reason ? h('span.muted.small', { text: ev.reason }) : null),
+    ev.risk.length ? h('div.perm-risk', { role: 'alert' }, h('strong', { text: 'Look twice' }), h('ul', {}, ...ev.risk.map((r) => h('li', { text: r })))) : null,
     what,
     h('div.perm-actions', {},
       note,
-      h('button', { text: plan ? 'Keep planning' : 'Deny', onclick: () => answer('deny', { message: note.value.trim() || undefined }) }),
-      ev.canAlways && !plan ? h('button', { text: 'Always allow', title: 'Allow this and add a rule so it is not asked again', onclick: () => answer('always') }) : null,
-      h('button.primary', { text: plan ? 'Approve plan' : 'Allow', onclick: () => answer('allow') }),
+      h('button', { 'data-act': 'deny', onclick: () => answer('deny', { message: note.value.trim() || undefined }) }, plan ? 'Keep planning' : 'Deny', kbd('Ctrl ⌫')),
+      always ? h('button', { 'data-act': 'always', title: 'Allow this and save the rule below, so it is not asked again', onclick: () => answer('always') }, 'Always allow', kbd('Ctrl ⇧ ↵')) : null,
+      h('button.primary', { 'data-act': 'allow', onclick: () => answer('allow') }, plan ? 'Approve plan' : 'Allow', kbd(ev.careful ? 'Ctrl ↵ ↵' : 'Ctrl ↵')),
     ),
+    always ? h('div.perm-always', {}, h('span', { text: 'Always allow saves:' }), h('ul', {}, ...ev.always.map((r) => h('li', {}, r.text, r.rule ? h('code', { text: r.rule }) : null, h('span.perm-place', { text: r.place }))))) : null,
+  );
+}
+
+/** The file and what changes in it, so nothing is approved blind. */
+function changeView(ev: ChatPermission, rows: DiffRow[]): HTMLElement {
+  const n = (k: DiffRow['kind']) => rows.filter((r) => r.kind === k).length;
+  const how =
+    ev.overwrites ? `Overwrites the file that is there${ev.overwrites.text === null ? '; too big or not text, so no comparison' : ''}`
+    : ev.tool === 'Write' ? 'New file'
+    : ev.input.replace_all ? 'Every match in the file'
+    : '';
+  return h('div.perm-change', {},
+    h('div.perm-path', {}, h('code.perm-file', { text: String(ev.input.file_path ?? ev.input.notebook_path ?? '') }), h('span.spacer'), h('span.muted.small', { class: ev.overwrites ? 'warn' : '', text: how }), h('span.small.perm-count', { text: `+${n('add')} −${n('del')}` })),
+    rows.length ? diffBox(rows, 80) : h('div.muted.small', { text: 'An empty file' }),
   );
 }
