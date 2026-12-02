@@ -9,6 +9,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Open-source groundwork: README, MIT license, contributing guide, security policy, code of
   conduct, CI on Windows, issue and PR templates, `npm run screenshot`.
 - Release workflow: a `v*` tag publishes the Windows installer with a SHA-256 checksum.
+- E2E tests run in the background (no focus, invisible, 100% scaling) and leave the clipboard as it was.
+- Tests in layers: CI runs typecheck, unit tests and one e2e smoke test; the full e2e suite runs
+  before each push (pre-push hook, installed by `npm ci`), before each release, and on demand.
+  Docs-only changes skip both.
 
 ### Fixed
 - A repo opened through a short (8.3) Windows path, like `C:\Users\RUNNER~1\…`, was listed as

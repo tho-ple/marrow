@@ -41,6 +41,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # A release gets the full e2e suite; a PR or manual run only builds the installer.
+      - name: Full e2e suite
+        if: startsWith(github.ref, 'refs/tags/')
+        run: npm run test:e2e
       - run: npm run installer
 
       - name: Checksum

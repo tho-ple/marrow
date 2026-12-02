@@ -103,13 +103,16 @@ The rules the agent follows are short and live in [`cockpit.md`](cockpit.md). Mo
 ```sh
 npm run typecheck     # tsc
 npm test              # unit tests (vitest)
-npm run test:e2e      # the real Electron app, driven by Playwright, with a stub Claude
+npm run test:smoke    # one e2e test through the main path (seconds)
+npm run test:e2e      # every e2e test: the real Electron app, driven by Playwright, with a stub Claude
 npm run test:all      # all of the above
 npm run screenshot    # re-render docs/screenshot.png
 ```
 
 E2E tests never call a model: `test/stub-claude.mjs` stands in for Claude, and each test runs
-against a fresh temp data folder. See [CONTRIBUTING.md](CONTRIBUTING.md).
+against a fresh temp data folder. Their windows stay in the background, so you can keep working
+(`E2E_SHOW=1` to watch). How the tests are split between your PC and CI is in
+[CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
 > **Naming.** Marrow started as *Cockpit*. Code, the data folder (`%APPDATA%\cockpit`),
 > environment variables (`COCKPIT_*`) and the CLI still use the old name, so existing setups keep

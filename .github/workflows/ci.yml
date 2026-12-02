@@ -1,20 +1,49 @@
 name: CI
 
+# Every push and PR: typecheck, unit tests and the e2e smoke test (a few minutes).
+# The full e2e suite runs before every push on your PC (.githooks/pre-push), before every
+# release, and here on demand: Actions → CI → Run workflow.
+# Changes to docs alone don't run anything; keep the list in step with .githooks/pre-push.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - README.md
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - CODE_OF_CONDUCT.md
+      - SECURITY.md
+      - ONBOARDING.md
+      - LICENSE
+      - docs/**
+      - .github/ISSUE_TEMPLATE/**
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - .github/dependabot.yml
   pull_request:
+    paths-ignore:
+      - README.md
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - CODE_OF_CONDUCT.md
+      - SECURITY.md
+      - ONBOARDING.md
+      - LICENSE
+      - docs/**
+      - .github/ISSUE_TEMPLATE/**
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - .github/dependabot.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   check:
-    name: Typecheck and unit tests
+    name: Typecheck, unit tests, smoke test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,9 +54,17 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:smoke
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-results
+          path: test-results/
+          retention-days: 7
 
   e2e:
-    name: End-to-end (Electron + Playwright)
+    name: End-to-end, full suite
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: check
     steps:
