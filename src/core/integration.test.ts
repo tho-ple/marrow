@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync, existsSync, readdirSync, mkdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -666,7 +666,7 @@ describe('live diff', () => {
     const folder = `${repo}-k-2`;
     expect(await addWorktree(repo, folder, 'K-2')).toEqual({ ok: true });
     expect(readFileSync(path.join(folder, '.work', 'K-2', 'spec.md'), 'utf8')).toBe('# Spec: two\n');
-    expect((await worktrees(repo)).map((w) => w.toLowerCase())).toEqual([path.resolve(folder).toLowerCase()]);
+    expect((await worktrees(repo)).map((w) => realpathSync.native(w).toLowerCase())).toEqual([realpathSync.native(folder).toLowerCase()]);
     writeFileSync(path.join(folder, 'b.txt'), 'new\n');
     expect((await pendingChanges(folder)).files).toEqual(['b.txt']);
     expect((await commitAll(folder, 'b')).ok).toBe(true);
