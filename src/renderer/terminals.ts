@@ -145,8 +145,15 @@ export function termText(tab: string): string {
   const t = terms.get(tab);
   if (!t) return '';
   const buf = t.term.buffer.active;
+  // A row the terminal wrapped continues the line above: one logical line, whatever the width.
   const lines: string[] = [];
-  for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i);
+    // Keep trailing spaces when the next row continues this one: they can be a word gap.
+    const text = row?.translateToString(!buf.getLine(i + 1)?.isWrapped) ?? '';
+    if (row?.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
   return lines.join('\n');
 }
 
