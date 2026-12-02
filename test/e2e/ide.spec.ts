@@ -132,3 +132,41 @@ test('search everywhere opens a spec’s doc; the bell sets a reminder; usage is
   await page.click('.usage-panel');
   await expect(page.locator('.usage-panel .u-more')).toHaveCount(1);
 });
+
+test('a session row in the explorer closes with its ✕, beside the bell; a running one asks first', async () => {
+  c = await launch({
+    items: [{ key: 'K-2', repo: 'shop', title: 'Export orders', phase: 'work', docs: { 'spec.md': '# Spec\n' } }],
+    env: { MARROW_SHOTS: process.env.MARROW_SHOTS ?? '' },
+  });
+  const { page } = c;
+  await page.setViewportSize({ width: 1500, height: 950 });
+
+  // Without a spec.
+  await page.click('#new-claude');
+  await page.fill('.picker input[type=text]', 'shop');
+  await page.click('.picker button.primary');
+  const loose = page.locator('.node.loose');
+  await expect(loose).toHaveCount(1);
+  await loose.hover();
+  await expect(loose.locator('.bell')).toBeVisible();
+  await expect(loose.locator('.row-x')).toBeVisible();
+  await shot(page, '09-row-close');
+  await loose.locator('.row-x').click();
+  const ok = page.locator('.confirm button.primary');
+  if (await ok.isVisible().catch(() => false)) await ok.click();
+  await expect(loose).toHaveCount(0);
+
+  // Part of a spec.
+  await spec(page, 'K-2').click();
+  await page.click('.stab-add');
+  const row = page.locator('.branch.open .node.session');
+  await expect(row).toHaveCount(1);
+  await row.hover();
+  await row.locator('.row-x').click();
+  await page.locator('.confirm button:text-is("Cancel")').click().catch(() => {});
+  await expect(row).toHaveCount(1);
+  await row.hover();
+  await row.locator('.row-x').click();
+  if (await ok.isVisible().catch(() => false)) await ok.click();
+  await expect(row).toHaveCount(0);
+});

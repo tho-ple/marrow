@@ -727,6 +727,9 @@ body.resizing .terms { pointer-events: none; }
 .bell { display: none; align-items: center; gap: 3px; padding: 0 3px; color: var(--muted); font-size: var(--fs-xs); font-family: var(--mono); flex: none; }
 .bell svg { width: 13px; height: 13px; }
 .node:hover .bell, .node:focus-within .bell, .bell.on { display: inline-flex; }
+.row-x { display: none; width: 20px; height: 20px; place-items: center; padding: 0; color: var(--muted); border-radius: var(--r-sm); flex: none; }
+.node:hover .row-x, .node:focus-within .row-x { display: grid; }
+.row-x:hover { color: var(--fg); background: var(--hover-bg); }
 .bell.on { color: var(--s-working); }
 .bell:hover { color: var(--fg); }
 .bell-pop, .menu-pop { position: fixed; z-index: 150; min-width: 250px; padding: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 36px var(--shadow); font-size: var(--fs-base); }

@@ -245,7 +245,14 @@ function sessionLeaf(item: ItemView, s: SessionEntry): HTMLElement {
     h('span.dot', { class: `s-${s.status}` }),
     h('span.lbl', { text: s.name }),
     h('span.nmeta', { text: statusWord(s) }),
+    closeBtn(s),
   );
+}
+
+/** The ✕ on a session row, beside the bell; only for sessions Marrow has open. */
+function closeBtn(s: SessionEntry): HTMLElement | null {
+  if (!s.tab) return null;
+  return h('button.row-x', { title: 'Close session', 'aria-label': `Close ${s.name}`, onclick: (ev: MouseEvent) => (ev.stopPropagation(), void closeSessionEntry(s)) }, icon('x', 12));
 }
 
 function looseNode(s: SessionEntry, e: Entry): HTMLElement {
@@ -271,6 +278,7 @@ function looseNode(s: SessionEntry, e: Entry): HTMLElement {
       h('span.tag.kind', { text: s.kind === 'shell' ? 'shell' : 'session' }),
       why ? h('span.why', { class: `w-${why}`, text: why }) : null,
       s.kind === 'claude' ? bell({ id: `loose:${s.key}`, label: s.name, state: e.state }) : null,
+      closeBtn(s),
     ),
   );
 }
