@@ -1,0 +1,20 @@
+name: Idea
+description: Suggest a change to how Marrow works.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What gets in your way today? Describe the situation, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+  - type: textarea
+    id: prior
+    attributes:
+      label: Prior art
+      description: Does another tool already do this? What would be new here?
