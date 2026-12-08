@@ -48,23 +48,3 @@ export function hashText(s: string): string {
   }
   return (h >>> 0).toString(36);
 }
-
-/** A file's diff as one value: a "viewed" tick holds only while this stays the same. */
-export function fileFingerprint(f: DiffFile): string {
-  return hashText(`${f.status}\n${f.oldPath ?? ''}\n${f.binary}\n${f.lines.map((l) => `${l.kind}${l.text}`).join('\n')}`);
-}
-
-export type Viewed = Record<string, string>;
-
-/**
- * Which files still count as viewed: ticked, and the diff unchanged since the tick (like
- * GitHub's "Viewed"). Ticks of files that changed or left the diff are dropped.
- */
-export function stillViewed(viewed: Viewed, files: DiffFile[]): Viewed {
-  const out: Viewed = {};
-  for (const f of files) {
-    const fp = viewed[f.path];
-    if (fp && fp === fileFingerprint(f)) out[f.path] = fp;
-  }
-  return out;
-}

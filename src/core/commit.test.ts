@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanDraft, commitPrompt, fileFingerprint, stillViewed } from './commit';
+import { cleanDraft, commitPrompt } from './commit';
 import type { DiffFile } from './diff';
 
 const file = (path: string, text: string): DiffFile => ({
@@ -28,16 +28,5 @@ describe('proposed commit message', () => {
     expect(cleanDraft("Here's the commit message:\nAdd export")).toBe('Add export');
     expect(cleanDraft('"Add export"')).toBe('Add export');
     expect(cleanDraft('  \n ')).toBeNull();
-  });
-});
-
-describe('viewed files', () => {
-  it('stay viewed while their diff is the same, and drop out when it changes or the file leaves the diff', () => {
-    const a = file('a.ts', 'one');
-    const b = file('b.ts', 'two');
-    const ticked = { 'a.ts': fileFingerprint(a), 'b.ts': fileFingerprint(b) };
-    expect(stillViewed(ticked, [a, b])).toEqual(ticked);
-    expect(stillViewed(ticked, [file('a.ts', 'one, edited'), b])).toEqual({ 'b.ts': ticked['b.ts'] });
-    expect(stillViewed(ticked, [b])).toEqual({ 'b.ts': ticked['b.ts'] });
   });
 });

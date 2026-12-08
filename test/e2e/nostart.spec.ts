@@ -28,7 +28,7 @@ test('a spec created without text asks for a ticket; once ticket.md has text it 
   const { page } = c;
   await page.click('#new-spec');
   await page.fill('.intake input[placeholder^="Folder"]', 'shop');
-  await page.fill('.intake input[placeholder^="Title"]', 'Fix login');
+  await page.fill('.intake input.intake-title', 'Fix login');
   await expect(page.locator('.intake .preview')).toContainText('SHOP-1');
   await expect(page.locator('.intake .actions button')).toHaveText(['Cancel', 'Create', 'Create and start']);
   await page.click('.intake button:text-is("Create")');
