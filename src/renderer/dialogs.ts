@@ -117,7 +117,7 @@ export function newSpecDialog(): void {
   if (there) return there.focus();
   const form = h('div.form.intake');
   const text = h('textarea.intake-text', { rows: 7, placeholder: 'The prompt. Or a note, a pasted Jira ticket, or nothing.' }) as HTMLTextAreaElement;
-  const title = h('input', { type: 'text', placeholder: 'Title (taken from the prompt when empty)' }) as HTMLInputElement;
+  const title = h('input.intake-title', { type: 'text', 'aria-label': 'Title', placeholder: 'Title (taken from the prompt when empty)' }) as HTMLInputElement;
   const keyLine = h('div.preview.muted', { text: 'Choose a folder.' });
   const folder = h('input', { type: 'text', placeholder: 'Folder: pick a repo or type a new name' }) as HTMLInputElement;
   const repoList = h('ul.pick-list.short');
@@ -459,20 +459,32 @@ export async function settingsDialog(): Promise<void> {
   const s = await api.settings();
   const root = h('input', { type: 'text', value: s.projectsRoot });
   const notify = h('input', { type: 'checkbox', checked: s.notify });
-  const editor = h('input', { type: 'text', value: s.editor ?? '', placeholder: 'empty = Rider' });
+  // "Open with", as in Windows: ask each time, or always one app.
+  const editor = h('select.open-with-default', { 'aria-label': 'Open code files with' }, h('option', { value: '', text: 'Ask every time' })) as HTMLSelectElement;
+  const other = h('button', {
+    text: 'Other app…',
+    onclick: async () => {
+      const a = await api.pickEditor();
+      if (!a) return;
+      if (![...editor.options].some((o) => o.value === a.cmd)) editor.append(h('option', { value: a.cmd, text: a.name, title: a.cmd }));
+      editor.value = a.cmd;
+    },
+  });
+  void api.editorApps().then((apps) => {
+    editor.append(...apps.map((a) => h('option', { value: a.cmd, text: a.name, title: a.cmd === 'system' ? 'The app Windows opens the file type with' : a.cmd })));
+    editor.value = s.editor ?? '';
+  });
   const wip = h('input', { type: 'number', min: 1, max: 20, value: s.wipLimit ?? 3 }) as HTMLInputElement;
   const ui = h('select', {}, h('option', { value: 'chat', text: 'Chat (like t3code)' }), h('option', { value: 'terminal', text: 'Terminal (Claude Code’s own screen)' })) as HTMLSelectElement;
   ui.value = s.sessionUi ?? 'chat';
-  const mode = h('select', {}, h('option', { value: 'auto', text: 'Auto: Claude asks only when unsure' }), h('option', { value: 'default', text: 'Ask first' }), h('option', { value: 'acceptEdits', text: 'Accept edits' }), h('option', { value: 'plan', text: 'Plan' })) as HTMLSelectElement;
+  const mode = h('select.start-mode', { 'aria-label': 'New Claude sessions start in' }, h('option', { value: 'auto', text: 'Auto: Claude asks only when unsure' }), h('option', { value: 'default', text: 'Ask first' }), h('option', { value: 'acceptEdits', text: 'Accept edits' }), h('option', { value: 'plan', text: 'Plan' })) as HTMLSelectElement;
   mode.value = s.startMode ?? 'auto';
-  const found = h('span.muted.small');
-  void api.editorName().then((n) => (found.textContent = n ? `Code links open in: ${n}` : 'No Rider found: set the editor (e.g. the path to rider64.exe or code).'));
   const body = h(
     'div.form',
     {},
     h('label', {}, 'Projects folder (for new tabs and repos)', root),
     h('label.check', {}, notify, ' Windows notification when a session needs input'),
-    h('label', {}, 'Editor for code links (rider64.exe, code, …)', editor, found),
+    h('label', {}, 'Open code files with', h('div.row', {}, editor, other), h('span.muted.small', { text: 'For ↗ in Changes and code links in docs. ▾ or right-click opens with another app once.' })),
     h('label', {}, 'Work in progress limit (specs and sessions asking or working)', wip),
     h('label', {}, 'New Claude sessions start in', mode, h('span.muted.small', { text: 'Auto: a check by Claude lets safe steps through and asks you about the rest. Where your plan has no auto mode, Claude asks first.' })),
     h('label', {}, 'New Claude sessions open as', ui, h('span.muted.small', { text: 'A chat can always go on in a terminal, with the same session.' })),

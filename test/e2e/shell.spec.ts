@@ -219,7 +219,7 @@ test('New spec keeps what I typed: a click on the backdrop, a restart; clear and
   await page.click('#new-spec');
   await expect(page.locator('.kept-note')).toHaveCount(0);
   await page.fill('.intake-text', 'Orders as CSV, please');
-  await page.fill('.intake input[placeholder^="Title"]', 'CSV export');
+  await page.fill('.intake input.intake-title', 'CSV export');
   await page.locator('.intake .pick-list li[title$="shop"]').click();
   await page.locator('.tpl[data-start="blank"]').click();
   await page.mouse.click(5, 500);
@@ -227,7 +227,7 @@ test('New spec keeps what I typed: a click on the backdrop, a restart; clear and
 
   const same = async () => {
     await expect(page.locator('.intake-text')).toHaveValue('Orders as CSV, please');
-    await expect(page.locator('.intake input[placeholder^="Title"]')).toHaveValue('CSV export');
+    await expect(page.locator('.intake input.intake-title')).toHaveValue('CSV export');
     await expect(page.locator('.intake .pick-list li.sel')).toContainText('shop');
     await expect(page.locator('.tpl.on')).toHaveAttribute('data-start', 'blank');
     await expect(page.locator('.kept-note')).toContainText('Kept from before.');

@@ -13,7 +13,7 @@ const invokeNames = [
   'archive', 'cancel', 'restore', 'parkedDone', 'archiveView', 'detail', 'continueItem', 'previewIntake',
   'intake', 'discover', 'specKitFeatures', 'openSpecKit', 'logNote', 'clipboardRead', 'clipboardWrite',
   'paneDocs', 'docHistory', 'docVersion', 'restoreDoc', 'readDoc', 'markRead', 'why', 'diff', 'openExternal', 'showFile',
-  'overview', 'resolveRefs', 'openInEditor', 'editorName', 'commitDraft', 'commit', 'discard', 'undiscard',
+  'overview', 'resolveRefs', 'openInEditor', 'editorName', 'editorApps', 'pickEditor', 'commitDraft', 'commit', 'discard', 'undiscard',
   'runStep', 'addCheck', 'toggleCheck', 'editSteps',
   'workflows', 'saveWorkflow', 'deleteWorkflow', 'runWorkflow', 'verifyWorkflow',
   'showErrorLog', 'ptyBacklog',

@@ -28,14 +28,14 @@ test('a new spec starts from a prompt or from nothing; Create starts nothing, st
 
   await page.click('#new-spec');
   await page.fill('.intake input[placeholder^="Folder"]', 'shop');
-  await page.fill('.intake input[placeholder^="Title"]', 'Tidy up');
+  await page.fill('.intake input.intake-title', 'Tidy up');
   await page.click('.intake button:text-is("Create")');
   await expect(card(page, 'SHOP-2')).toHaveCount(1);
   await expect(card(page, 'SHOP-2').locator('.lbl')).toHaveText('Tidy up');
   await expect(page.locator('.ov-meta .ov-step')).toHaveText('spec');
 });
 
-test('the overview shows where the work item is, and code in docs and the diff opens in the editor in one click', async () => {
+test('the overview shows where the work item is, and code in docs and the diff opens with the app I chose, as in Windows', async () => {
   c = await launch({
     items: [
       {
@@ -86,8 +86,16 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await expect(page.locator('.ov-what[data-source="spec"] .ov-what-head')).toContainText('from spec.md · 1 requirements');
 
   await page.click('.ov-strip .doc-link:has-text("debrief")');
+  // No default app yet: "Open with", as in Windows. Always makes it the default.
   await page.click('a.coderef:has-text("src/export.ts › exportCsv")');
-  await expect.poll(() => editorCalls(calls)).toEqual([{ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 1 }]);
+  const ow = page.locator('.modal .open-with');
+  await expect(ow.locator('.pop-where')).toHaveText('src/export.ts:1');
+  await expect(ow.locator('button:has-text("Always")')).toBeDisabled();
+  await ow.locator('.ow-app', { hasText: 'Windows default app' }).click();
+  await ow.locator('button:has-text("Always")').click();
+  await expect(page.locator('.modal .open-with')).toHaveCount(0);
+  await expect.poll(() => editorCalls(calls)).toEqual([{ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 1, app: 'system' }]);
+  expect(JSON.parse(readFileSync(path.join(c.data, 'settings.json'), 'utf8')).editor).toBe('system');
 
   await page.locator('[data-art="#changes"]').click();
   await expect(page.locator('.diff-bar .diff-scope')).toHaveText('Next commit');
@@ -98,8 +106,17 @@ test('the overview shows where the work item is, and code in docs and the diff o
   await exp.locator('summary').click();
   await expect(exp.locator('.dm-where').first()).toContainText('debrief › Critical parts');
   await expect(exp.locator('.dm-via')).toContainText('covered by src/export.test.ts');
+  // With a default, a line number opens straight away.
   await exp.locator('td.ln[data-line="2"]').last().click();
-  await expect.poll(() => editorCalls(calls).at(-1)).toEqual({ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 2 });
+  await expect.poll(() => editorCalls(calls).at(-1)).toEqual({ file: path.join(c.projects, 'shop', 'src', 'export.ts'), line: 2, app: 'system' });
+  await expect(page.locator('.modal .open-with')).toHaveCount(0);
+  // ▾ asks again, with the default marked; Just once leaves the default as it is.
+  await exp.locator('.dopen-with').click();
+  await expect(ow.locator('.ow-app.picked')).toContainText('Windows default app');
+  await expect(ow.locator('.ow-app.picked .tag')).toHaveText('default');
+  await ow.locator('button:has-text("Just once")').click();
+  await expect.poll(() => editorCalls(calls).length).toBe(3);
+  expect(JSON.parse(readFileSync(path.join(c.data, 'settings.json'), 'utf8')).editor).toBe('system');
   await exp.locator('.dm-where').first().click();
   await expect(page.locator('.pane-content .path')).toContainText('debrief.md');
 });
@@ -147,13 +164,21 @@ test('the new spec dialog: clicked fields take the typing and the paste, and the
   await page.keyboard.type('Line one');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Line two');
-  await c.app.evaluate(({ clipboard }) => clipboard.writeText(' and pasted'));
-  await page.keyboard.press('Control+V');
-  await expect(page.locator('textarea.intake-text')).toHaveValue('Line one\nLine two and pasted');
+  // The clipboard is the PC's own, and the e2e run leaves the PC usable: what I copy meanwhile may
+  // be what gets pasted. So the field must hold whatever the clipboard held, and mine comes back after.
+  const mine = await c.app.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await c.app.evaluate(({ clipboard }) => clipboard.writeText(' and pasted'));
+    await page.keyboard.press('Control+V');
+    const pasted = await c.app.evaluate(({ clipboard }) => clipboard.readText());
+    await expect(page.locator('textarea.intake-text')).toHaveValue(`Line one\nLine two${pasted}`);
+  } finally {
+    await c.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), mine);
+  }
   await expect(page.locator('.intake input[placeholder^="Folder"]')).toHaveValue('');
-  await page.click('.intake input[placeholder^="Title"]');
+  await page.click('.intake input.intake-title');
   await page.keyboard.type('Typed title');
-  await expect(page.locator('.intake input[placeholder^="Title"]')).toHaveValue('Typed title');
+  await expect(page.locator('.intake input.intake-title')).toHaveValue('Typed title');
 
   await expect(page.locator('.intake .track-choice')).toHaveCount(0);
   // The one select is the workflow to start with, not a track.

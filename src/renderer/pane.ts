@@ -1,7 +1,6 @@
 import mermaid from 'mermaid';
 import { buildPrompt, deleteComment, editComment, sendTarget, type Comment } from '../core/comments';
 import { findCodeRefs, type Mention } from '../core/coderefs';
-import { fileFingerprint, stillViewed, type Viewed } from '../core/commit';
 import { diffScope, sideBySide, type DiffFile, type DiffLine } from '../core/diff';
 import { autoOpen, isSpecDoc, isSpecPhase } from '../core/docsPane';
 import { resolveLink } from '../core/links';
@@ -17,6 +16,7 @@ import { cardOf, state } from './state';
 import { sessionsOf } from './entries';
 import { historyDialog } from './history';
 import { sanitize } from './sanitize';
+import { openCodeFile } from './openWith';
 import { confirmBox, toast } from './ui';
 import { workflowReport, workflowStarter } from './workflows';
 
@@ -80,6 +80,8 @@ export class Pane {
   private selBtn = h('button.sel-btn.hidden', { text: '💬 Comment' });
   private whyBtn = h('button.why-btn.hidden', { text: 'why?', title: 'Which requirement and acceptance criterion this belongs to' });
   private pop = h('div.pane-pop.hidden');
+  /** My default app for code files, for the ↗ tooltip; null: Marrow asks. */
+  private editorLabel: string | null = null;
 
   item: string | null = null;
   rel: string | null = null;
@@ -126,6 +128,14 @@ export class Pane {
     this.el.addEventListener('mousedown', touch);
     this.el.addEventListener('keydown', touch);
     this.content.addEventListener('click', (e) => this.onClick(e));
+    // Right-click on anything that opens a code file: "Open with…", as in Windows.
+    this.content.addEventListener('contextmenu', (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>('a.coderef, [data-open-file]');
+      if (!t) return;
+      e.preventDefault();
+      if (t.matches('a.coderef')) this.openCode(t.dataset.rel ?? '', Number(t.dataset.line) || null, true);
+      else this.openCode(t.dataset.openFile ?? '', Number(t.dataset.openLine) || null, true);
+    });
     this.content.addEventListener('mouseup', () => setTimeout(() => this.onSelect(), 0));
     this.content.addEventListener('mouseover', (e) => this.onHover(e));
     this.scroll.addEventListener('scroll', () => {
@@ -397,7 +407,7 @@ export class Pane {
             href: '#',
             'data-rel': hit.rel,
             'data-line': hit.line ?? '',
-            title: `Open in ${editor ?? 'the editor'}: ${hit.rel}${hit.line ? `:${hit.line}` : ''}`,
+            title: `${editor ? `Open in ${editor}` : 'Open… (choose the app)'}: ${hit.rel}${hit.line ? `:${hit.line}` : ''} · right-click: open with…`,
             text: t.data.slice(r.start, r.end),
           }),
         );
@@ -409,8 +419,9 @@ export class Pane {
     }
   }
 
-  private openCode(rel: string, line: number | null): void {
-    if (this.item && rel) void api.openInEditor(this.item, rel, line);
+  /** ↗ and code links: my default app; none yet, or `ask`: "Open with…". */
+  private openCode(rel: string, line: number | null, ask = false): void {
+    if (this.item && rel) void openCodeFile(this.item, rel, line, ask);
   }
 
   // ---------- overview (task.md at a glance) ----------
@@ -794,7 +805,8 @@ export class Pane {
     const open = target.closest<HTMLElement>('[data-open-file]');
     if (open) {
       e.preventDefault();
-      return this.openCode(open.dataset.openFile ?? '', Number(open.dataset.openLine) || null);
+      e.stopPropagation();
+      return this.openCode(open.dataset.openFile ?? '', Number(open.dataset.openLine) || null, open.hasAttribute('data-open-with'));
     }
     const num = target.closest<HTMLElement>('.ln[data-line]');
     if (num) this.openCode(num.dataset.file ?? '', Number(num.dataset.line) || null);
@@ -1064,13 +1076,10 @@ export class Pane {
     if (!this.item) return;
     const n = ++this.load;
     const item = this.item;
-    const d = await api.diff(item, this.diffWant ?? undefined, this.leftOut(item));
+    const [d, editorLabel] = await Promise.all([api.diff(item, this.diffWant ?? undefined, this.leftOut(item)), api.editorName()]);
+    this.editorLabel = editorLabel;
     if (n !== this.load || this.mode !== 'diff') return;
     const top = keep ? this.scroll.scrollTop : 0;
-    // Ticks hold only while the file's diff is what I ticked.
-    const viewed = stillViewed(this.viewedOf(item, d.scope), d.files);
-    this.saveViewed(item, d.scope, viewed);
-    const nViewed = Object.keys(viewed).length;
     // Files start collapsed; on a live refresh keep open whichever ones the user expanded.
     const opened = keep ? new Set([...this.content.querySelectorAll<HTMLDetailsElement>('details.dfile[open]')].map((x) => x.dataset.path)) : new Set<string | undefined>();
     const explained = d.files.filter((f) => d.mentions[f.path]?.length);
@@ -1093,7 +1102,6 @@ export class Pane {
       {},
       scopeEl ?? h('strong.diff-scope', { text: scope.title, title: scope.detail }),
       d.files.length ? h('span.diff-count', { text: `${d.files.length} file${d.files.length === 1 ? '' : 's'}` }) : null,
-      d.files.length ? h('span.dviewed-count', { text: `${nViewed}/${d.files.length} viewed` }) : null,
       h('span.spacer'),
       d.files.length ? layout : null,
     );
@@ -1101,8 +1109,7 @@ export class Pane {
       files.length
         ? [
             h('div.dgroup', { class: cls, title: hint }, h('strong', { text: `${title} · ${files.length}` })),
-            // A viewed file stays folded, so what's left to look at stands out.
-            ...files.map((f) => this.renderDiffFile(f, opened.has(f.path) && !viewed[f.path], d.mentions[f.path] ?? [], !!viewed[f.path], d.scope)),
+            ...files.map((f) => this.renderDiffFile(f, opened.has(f.path), d.mentions[f.path] ?? [], d.scope)),
           ]
         : [];
     this.content.replaceChildren(
@@ -1117,7 +1124,7 @@ export class Pane {
             ...group('In the docs', 'Each file with what the docs say about it, or the test that covers it', explained, 'g-docs'),
             ...group('Not in any doc', 'No doc of this work item talks about these: worth a look', loose, 'g-loose'),
           ]
-        : d.files.map((f) => this.renderDiffFile(f, opened.has(f.path) && !viewed[f.path], d.mentions[f.path] ?? [], !!viewed[f.path], d.scope))),
+        : d.files.map((f) => this.renderDiffFile(f, opened.has(f.path), d.mentions[f.path] ?? [], d.scope))),
     );
     this.scroll.scrollTop = top;
   }
@@ -1141,29 +1148,7 @@ export class Pane {
     );
   }
 
-  // ---------- proposed commit and viewed files ----------
-
-  private viewedKey(item: string, scope: DiffScope): string {
-    return `cockpit.viewed.${item}.${scope}`;
-  }
-  private viewedOf(item: string, scope: DiffScope): Viewed {
-    try {
-      return JSON.parse(localStorage.getItem(this.viewedKey(item, scope)) ?? '{}') as Viewed;
-    } catch {
-      return {};
-    }
-  }
-  private saveViewed(item: string, scope: DiffScope, v: Viewed): void {
-    localStorage.setItem(this.viewedKey(item, scope), JSON.stringify(v));
-  }
-  private setViewed(f: DiffFile, scope: DiffScope, on: boolean): void {
-    if (!this.item) return;
-    const v = this.viewedOf(this.item, scope);
-    if (on) v[f.path] = fileFingerprint(f);
-    else delete v[f.path];
-    this.saveViewed(this.item, scope, v);
-    void this.renderDiff(true);
-  }
+  // ---------- proposed commit ----------
 
   /**
    * The proposed commit: a drafted message for all that isn't committed yet. Reviewing (and
@@ -1265,7 +1250,6 @@ export class Pane {
           return;
         }
         this.commits.delete(item);
-        localStorage.removeItem(this.viewedKey(item, 'next'));
         toast(`Committed ${r.hash}: ${msg.value.split('\n')[0]}`);
         void this.renderDiff(true);
       });
@@ -1301,7 +1285,7 @@ export class Pane {
     ];
   }
 
-  private renderDiffFile(f: DiffFile, open: boolean, mentions: Mention[], viewed = false, scope: DiffScope = 'branch'): HTMLElement {
+  private renderDiffFile(f: DiffFile, open: boolean, mentions: Mention[], scope: DiffScope = 'branch'): HTMLElement {
     const adds = f.lines.filter((l) => l.kind === 'add').length;
     const dels = f.lines.filter((l) => l.kind === 'del').length;
     const firstNew = f.lines.find((l) => l.kind === 'add')?.newNo ?? f.lines.find((l) => l.newNo !== null)?.newNo ?? null;
@@ -1315,10 +1299,6 @@ export class Pane {
       sections.length ? sections.slice(0, 2).join(', ') : '',
       via.length ? `via ${via.map((v) => v.split('/').pop()).join(', ')}` : '',
     ].filter(Boolean);
-    const viewedBox = h('input', { type: 'checkbox', checked: viewed }) as HTMLInputElement;
-    // A click on the tick only ticks: it doesn't fold or unfold the file.
-    viewedBox.addEventListener('click', (e) => e.stopPropagation());
-    viewedBox.addEventListener('change', () => this.setViewed(f, scope, viewedBox.checked));
     const takeBox = h('input', { type: 'checkbox', checked: !this.item || !this.excluded.get(this.item)?.has(f.path), 'aria-label': `Commit ${f.path}` }) as HTMLInputElement;
     takeBox.addEventListener('click', (e) => e.stopPropagation());
     takeBox.addEventListener('change', () => this.take(f, takeBox.checked));
@@ -1336,8 +1316,14 @@ export class Pane {
         h('span.dstat', {}, h('span.add', { text: `+${adds}` }), ' ', h('span.del', { text: `−${dels}` })),
         h('span.spacer'),
         scope === 'next' ? h('button.icon.ddiscard', { text: '↶', title: 'Discard these changes…', 'aria-label': `Discard changes in ${f.path}`, onclick: (e: MouseEvent) => (e.preventDefault(), e.stopPropagation(), void this.discardFile(f)) }) : null,
-        f.status !== 'deleted' ? h('button.icon.dopen', { text: '↗', title: `Open in the editor${firstNew ? ` at line ${firstNew}` : ''}`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '' }) : null,
-        h('label.dviewed', { title: 'Viewed: folds the file away until its diff changes' }, h('span', { text: 'viewed' }), viewedBox),
+        f.status !== 'deleted'
+          ? h(
+              'span.dopen-split',
+              {},
+              h('button.icon.dopen', { text: '↗', title: `${this.editorLabel ? `Open in ${this.editorLabel}` : 'Open… (choose the app)'}${firstNew ? ` at line ${firstNew}` : ''}`, 'aria-label': `Open ${f.path}`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '' }),
+              h('button.icon.dopen-with', { text: '▾', title: 'Open with…', 'aria-label': `Open ${f.path} with…`, 'data-open-file': f.path, 'data-open-line': firstNew ?? '', 'data-open-with': '' }),
+            )
+          : null,
       ),
       why.length || docs.length ? h('div.dwhy', {}, docs.length ? h('span.ddocs', { text: docs.join(', ') }) : null, why.length ? h('span', { text: `${docs.length ? ' · ' : ''}${why.join(' · ')}` }) : null) : null,
     );
@@ -1359,7 +1345,7 @@ export class Pane {
     if (f.binary) rows = [h('tr', {}, h('td.code.k-hunk', { colspan: 4, text: 'binary or large file' }))];
     else if (this.diffLayout === 'side') rows = sideBySide(f.lines).map(([a, b]) => h('tr', {}, num(a, 'old'), code(a), num(b, 'new'), code(b)));
     else rows = f.lines.map((l) => h('tr', {}, num(l, 'old'), num(l, 'new'), code(l)));
-    const det = h('details.dfile', { 'data-path': f.path, class: viewed ? 'viewed' : '' }, head, this.renderMentions(mentions), h('table.diff', { class: this.diffLayout }, h('tbody', {}, rows)));
+    const det = h('details.dfile', { 'data-path': f.path }, head, this.renderMentions(mentions), h('table.diff', { class: this.diffLayout }, h('tbody', {}, rows)));
     det.open = open;
     return det;
   }

@@ -17,24 +17,85 @@ function git(cwd: string, args: string[], input?: string): Promise<{ ok: boolean
 export interface RepoDiff {
   files: DiffFile[];
   note: string | null;
-  /** Commits on HEAD that the base doesn't have. 0: the diff is only what isn't committed yet. */
+  /** Commits on HEAD since it left the base. 0: the diff is only what isn't committed yet. */
   ahead: number;
+  /** The ref the fork point came from, e.g. origin/release/2.4 when the local branch is stale. */
+  from?: string;
 }
 
 const MAX_UNTRACKED = 200_000;
 
-/** Branch vs base (WS-2): committed and uncommitted changes, plus untracked files. */
+/** Branches a feature branch is cut from: release lines and the main lines. Others' feature branches never count. */
+const BASE_LIKE = /^(?:release|releases|hotfix|support)[/-].+|^(?:main|master|develop|development|trunk)$/i;
+/** Newest release lines first; older ones can't be where a current branch started. */
+const MAX_DETECTED = 30;
+
+/**
+ * Where the branch left its base, worked out fresh each time; task.md's base is only a hint.
+ * Candidates: that base with each remote's copy of it, and every release or main line on disk
+ * (local and remote, newest first). The newest fork point among them wins, so a stale local
+ * branch or a wrong base in task.md doesn't matter. Diffing against that point shows the branch's
+ * own changes only: not other tickets merged in from the base, and not the base's newer commits
+ * as if the branch had reverted them. Only refs already on disk: nothing is fetched.
+ */
+export async function forkPoint(repo: string, base: string): Promise<{ commit: string; from: string } | null> {
+  const hinted = [base];
+  if (!base.includes('/') || (await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${base}`])).ok) {
+    const remotes = await git(repo, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]);
+    hinted.push(...remotes.out.split(/\r?\n/).map((r) => r.trim()).filter((r) => r && r !== base));
+  }
+  const current = await currentBranch(repo);
+  const all = await git(repo, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+  const detected: string[] = [];
+  for (const full of all.out.split(/\r?\n/).map((r) => r.trim()).filter(Boolean)) {
+    const local = full.startsWith('refs/heads/');
+    const short = local ? full.slice(11) : full.slice(13);
+    const name = local ? short : short.slice(short.indexOf('/') + 1);
+    if (!BASE_LIKE.test(name) || (local && name === current) || hinted.includes(short)) continue;
+    detected.push(short);
+    if (detected.length >= MAX_DETECTED) break;
+  }
+  const found: { commit: string; from: string; hint: boolean }[] = [];
+  for (const from of [...hinted, ...detected]) {
+    const mb = await git(repo, ['merge-base', 'HEAD', `${from}^{commit}`]);
+    const commit = mb.out.trim();
+    if (mb.ok && commit) found.push({ commit, from, hint: hinted.includes(from) });
+  }
+  // The newest fork point: every other one is its ancestor.
+  let newest: string | null = null;
+  for (const f of found) {
+    if (!newest || (f.commit !== newest && (await git(repo, ['merge-base', '--is-ancestor', newest, f.commit])).ok)) newest = f.commit;
+  }
+  if (!newest) return null;
+  const tied = found.filter((f) => f.commit === newest);
+  // Several lines share it (12.2 and 12.3 cut after it): task.md's if it is one, else the closest.
+  const hint = tied.find((f) => f.hint);
+  if (hint || tied.length === 1) return { commit: newest, from: (hint ?? tied[0]).from };
+  let best = tied[0];
+  let least = Infinity;
+  for (const f of tied) {
+    const n = Number((await git(repo, ['rev-list', '--count', `${newest}..${f.from}`])).out.trim());
+    if (n < least) (least = n), (best = f);
+  }
+  return { commit: newest, from: best.from };
+}
+
+/** Branch vs base (WS-2): what the branch changed since it left the base, committed or not, plus untracked files. */
 export async function repoDiff(repo: string, base: string): Promise<RepoDiff> {
   const inside = await git(repo, ['rev-parse', '--is-inside-work-tree']);
   if (!inside.ok) return { files: [], note: 'Not a git repository.', ahead: 0 };
   let note: string | null = null;
   let files: DiffFile[] = [];
   let ahead = 0;
-  const hasBase = (await git(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`])).ok;
-  if (hasBase) {
-    const d = await git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', base, '--']);
+  let from: string | undefined;
+  // HEAD: only what isn't committed yet (the next commit).
+  const hasHead = base === 'HEAD' && (await git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).ok;
+  const fork = base === 'HEAD' ? (hasHead ? { commit: 'HEAD', from: 'HEAD' } : null) : await forkPoint(repo, base);
+  if (fork) {
+    const d = await git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', fork.commit, '--']);
     files = parseDiff(d.out);
-    ahead = await branchAhead(repo, base);
+    ahead = await commitsSince(repo, fork.commit);
+    from = fork.from;
   } else {
     note = `Base "${base}" has no commit yet: showing new files only.`;
   }
@@ -49,13 +110,18 @@ export async function repoDiff(repo: string, base: string): Promise<RepoDiff> {
     }
     files.push(untrackedFile(rel, content));
   }
-  return { files, note, ahead };
+  return { files, note, ahead, from };
 }
 
-/** Commits on HEAD that the base doesn't have (0 when the base is unknown). */
-export async function branchAhead(repo: string, base: string): Promise<number> {
-  const n = await git(repo, ['rev-list', '--count', `${base}..HEAD`]);
+async function commitsSince(repo: string, commit: string): Promise<number> {
+  const n = await git(repo, ['rev-list', '--count', `${commit}..HEAD`]);
   return n.ok ? Number(n.out.trim()) || 0 : 0;
+}
+
+/** Commits on HEAD since it left the base (0 when the base is unknown). */
+export async function branchAhead(repo: string, base: string): Promise<number> {
+  const fork = await forkPoint(repo, base);
+  return fork ? commitsSince(repo, fork.commit) : 0;
 }
 
 /** Cockpit's own work item files are never part of a commit it makes. */

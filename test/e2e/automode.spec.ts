@@ -28,7 +28,7 @@ test('“Ask first” in settings is what new sessions start in', async () => {
   c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'work', docs: { 'spec.md': '# Spec\n' } }], env: { COCKPIT_CHAT_STUB: '1' } });
   const { page } = c;
   await page.click('#open-settings');
-  await page.locator('.form select').first().selectOption('default');
+  await page.locator('.form select.start-mode').selectOption('default');
   await page.locator('.form button.primary').click();
   await openSpec(page, 'K-1');
   await page.locator('.draft .composer-input').fill('hello');

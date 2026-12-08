@@ -162,10 +162,16 @@ export interface ProjectFolder {
   path: string;
 }
 
+/** An app a code file can open with. `cmd` is what the setting stores. */
+export interface EditorApp {
+  cmd: string;
+  name: string;
+}
+
 export interface Settings {
   projectsRoot: string;
   notify: boolean;
-  /** Editor for code links; empty = Rider, found by itself. */
+  /** The default app for code files ("Open with"): '' asks each time, 'system' is the Windows default app, else a program. */
   editor: string;
   /** IDE-1: how many specs and sessions may ask or work at once before the quiet line turns red. */
   wipLimit: number;
@@ -432,8 +438,14 @@ export interface CockpitApi {
   /** Re-runs the check commands of the item's workflow; `approved` pins the commands with that hash first. */
   verifyWorkflow(item: string, approved?: string): Promise<void>;
   resolveRefs(item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>>;
-  openInEditor(item: string, rel: string, line: number | null): Promise<void>;
+  /** Opens a file of the item's repo at a line, with `using` (from editorApps) or else my default app. */
+  openInEditor(item: string, rel: string, line: number | null, using?: string): Promise<void>;
+  /** My default app's name; null: none chosen, Marrow asks. */
   editorName(): Promise<string | null>;
+  /** "Open with": the editors on this PC, a program I picked, the Windows default app. */
+  editorApps(): Promise<EditorApp[]>;
+  /** Lets me pick a program (.exe/.cmd) to open code files with; null when cancelled. */
+  pickEditor(): Promise<EditorApp | null>;
   watchDiff(item: string | null): void;
   openExternal(url: string): Promise<void>;
   showFile(item: string, rel: string): Promise<void>;

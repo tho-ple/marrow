@@ -9,7 +9,7 @@ test.afterEach(async () => c?.close());
 
 const git = (repo: string, ...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
 
-test('a step that leaves code changed proposes a commit; I tick what I viewed and commit, ticks optional', async () => {
+test('a step that leaves code changed proposes a commit; I commit it from the Changes tab', async () => {
   c = await launch({
     items: [{ key: 'K-1', repo: 'shop', title: 'Export orders', phase: 'build' }],
     setup: (_data, projects) => {
@@ -47,21 +47,13 @@ test('a step that leaves code changed proposes a commit; I tick what I viewed an
   await expect(box.locator('strong')).toHaveText('Commit 2 files');
   await expect(box.locator('textarea')).toHaveValue('Add the export button\n\nOrders can be downloaded as CSV.', { timeout: 15_000 });
   await expect(page.locator('.diff-scope')).toHaveText('Next commit');
-  await expect(page.locator('.dviewed-count')).toHaveText('0/2 viewed');
+  await expect(page.locator('.dviewed, .dviewed-count')).toHaveCount(0);
 
-  // Ticking a file folds it away; a change to it brings it back.
-  const orders = page.locator('details.dfile[data-path="src/orders.ts"]');
-  await orders.locator('summary').click();
-  await expect(orders).toHaveAttribute('open', '');
-  await orders.locator('.dviewed input').check();
-  await expect(page.locator('details.dfile[data-path="src/orders.ts"].viewed')).toHaveCount(1);
-  await expect(page.locator('details.dfile[data-path="src/orders.ts"]')).not.toHaveAttribute('open', '');
-  await expect(page.locator('.dviewed-count')).toHaveText('1/2 viewed');
+  // The tab follows the working tree live.
   writeFileSync(path.join(repo, 'src', 'orders.ts'), 'export const orders = [];\nexport const toCsv = () => "a,b";\n');
-  await expect(page.locator('.dviewed-count')).toHaveText('0/2 viewed', { timeout: 10_000 });
-  await page.locator('details.dfile[data-path="src/orders.ts"] .dviewed input').check();
+  await expect(page.locator('details.dfile[data-path="src/orders.ts"] table.diff')).toContainText('"a,b"', { timeout: 10_000 });
 
-  // export.ts stays unticked: the commit doesn't wait for ticks.
+  // The commit takes both files.
   await box.locator('button:has-text("Commit")').click();
   await expect(page.locator('.toast', { hasText: /Committed [0-9a-f]+: Add the export button/ })).toHaveCount(1);
   expect(git(repo, 'log', '-1', '--format=%B')).toContain('Add the export button\n\nOrders can be downloaded as CSV.');

@@ -63,7 +63,7 @@ import type { ChatAnswer, PermissionMode, CommitDraft, DiffScope, DiffView, Limi
 import type { SecretsView } from '../core/secrets';
 import type { ChatHit, DocHit } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
-import { editorCommand, openInEditor } from './editor';
+import { appName, editorApps, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
 import { Chat, chatAvailable, sdkHistory, sdkQuery } from './chat';
 import { ErrorGate, errorText, formatEntry, writeEntry } from '../core/crashLog';
@@ -1461,7 +1461,9 @@ function registerIpc(): void {
     addRequirements(found, parseTrace(doc('spec.md'), doc('testplan.md'), doc('ticket.md')));
     const mentions = Object.fromEntries(found);
     const ahead = scope === 'next' ? await branchAhead(store.folderOf(st), base) : d.ahead;
-    return { files, note: d.note, base, ahead, mentions, scope, pending, chosen: next.files.length, discarded: await discardedOf(item), secrets: secretsView(next.scan, secretsKey) };
+    // The ref the branch really left (origin/<base> when the local base is stale), so the title says it.
+    const against = scope === 'branch' && d.from ? d.from : base;
+    return { files, note: d.note, base: against, ahead, mentions, scope, pending, chosen: next.files.length, discarded: await discardedOf(item), secrets: secretsView(next.scan, secretsKey) };
   });
   handle('overview', (item: string) => overview(item));
   handle('resolveRefs', async (item: string, refs: RefQuery[]): Promise<Array<ResolvedRef | null>> => {
@@ -1483,14 +1485,17 @@ function registerIpc(): void {
       }),
     );
   });
-  handle('openInEditor', async (item: string, rel: string, line: number | null) => {
+  handle('openInEditor', async (item: string, rel: string, line: number | null, using?: string) => {
     const abs = itemRepoPath(item, rel);
     if (!abs) return;
-    await openInEditor(settings.editor ?? '', abs, typeof line === 'number' && line > 0 ? line : null, (f) => void shell.openPath(f));
+    await openInEditor(typeof using === 'string' && using ? using : (settings.editor ?? ''), abs, typeof line === 'number' && line > 0 ? line : null, (f) => void shell.openPath(f));
   });
-  handle('editorName', () => {
-    const e = editorCommand(settings.editor ?? '');
-    return e ? path.basename(e).replace(/(64)?\.(exe|cmd|bat)$/i, '') : null;
+  handle('editorName', () => (settings.editor ? appName(settings.editor) : null));
+  handle('editorApps', () => editorApps(settings.editor ?? ''));
+  handle('pickEditor', async () => {
+    const r = await dialog.showOpenDialog({ title: 'Open code files with', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'cmd', 'bat'] }] });
+    const cmd = r.canceled ? null : r.filePaths[0];
+    return cmd ? { cmd, name: appName(cmd) } : null;
   });
   ipcMain.on('watchDiff', (_e, item: string | null) => {
     diffStop?.();

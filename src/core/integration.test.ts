@@ -675,6 +675,71 @@ describe('live diff', () => {
     expect((await pendingChanges(repo)).files).toEqual([]);
   });
 
+  it('shows only what the branch changed since it left the base, even when the local base is stale and origin moved on', async () => {
+    const repo = tmp('git-fork');
+    await git(repo, 'init', '-q', '-b', 'release');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'release branch made');
+    // Another ticket lands on origin/release; the local release stays behind.
+    await git(repo, 'checkout', '-q', '-b', 'tmp');
+    writeFileSync(path.join(repo, 'other.txt'), 'other ticket\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'other ticket');
+    await git(repo, 'update-ref', 'refs/remotes/origin/release', 'HEAD');
+    // My branch starts there.
+    await git(repo, 'checkout', '-q', '-b', 'mine');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\nmine\n');
+    await git(repo, 'commit', '-q', '-am', 'my change');
+    // origin/release moves on after that.
+    await git(repo, 'checkout', '-q', 'tmp');
+    writeFileSync(path.join(repo, 'later.txt'), 'someone else, later\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'later');
+    await git(repo, 'update-ref', 'refs/remotes/origin/release', 'HEAD');
+    await git(repo, 'checkout', '-q', 'mine');
+
+    const d = await repoDiff(repo, 'release');
+    expect(d.files.map((f) => f.path)).toEqual(['a.txt']);
+    expect(d.from).toBe('origin/release');
+    expect(d.ahead).toBe(1);
+    // Without a remote copy it is the local base, as before.
+    await git(repo, 'update-ref', '-d', 'refs/remotes/origin/release');
+    expect((await repoDiff(repo, 'release')).files.map((f) => f.path).sort()).toEqual(['a.txt', 'other.txt']);
+  });
+
+  it('finds the release the branch came from on its own, whatever task.md says', async () => {
+    const repo = tmp('git-detect');
+    await git(repo, 'init', '-q', '-b', 'main');
+    await git(repo, 'config', 'user.email', 'test@example.invalid');
+    await git(repo, 'config', 'user.name', 'test');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'start');
+    await git(repo, 'branch', 'release/1');
+    await git(repo, 'checkout', '-q', '-b', 'release/2');
+    writeFileSync(path.join(repo, 'r2.txt'), 'release 2 work\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'release 2');
+    await git(repo, 'update-ref', 'refs/remotes/origin/release/2', 'HEAD');
+    await git(repo, 'checkout', '-q', '-b', 'SHOP-1');
+    writeFileSync(path.join(repo, 'a.txt'), 'one\nmine\n');
+    await git(repo, 'commit', '-q', '-am', 'my change');
+    // A colleague's branch cut from mine is no base.
+    await git(repo, 'checkout', '-q', '-b', 'SHOP-2');
+    writeFileSync(path.join(repo, 'b.txt'), 'theirs\n');
+    await git(repo, 'add', '.');
+    await git(repo, 'commit', '-q', '-m', 'theirs');
+    await git(repo, 'checkout', '-q', 'SHOP-1');
+
+    const d = await repoDiff(repo, 'main');
+    expect(d.files.map((f) => f.path)).toEqual(['a.txt']);
+    expect(['release/2', 'origin/release/2']).toContain(d.from);
+    expect(d.ahead).toBe(1);
+  });
+
   it('on the base branch itself it is only what is not committed yet', async () => {
     const repo = tmp('git-main');
     await git(repo, 'init', '-q', '-b', 'main');

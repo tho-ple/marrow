@@ -207,8 +207,20 @@ details.dfile > summary:hover { background: var(--hover-bg); }
 details.dfile[open] .dchev { transform: rotate(90deg); }
 .ddir { color: var(--muted); }
 .dname { color: var(--fg); }
-details.dfile > summary .dopen { visibility: hidden; width: 22px; height: 20px; line-height: 1; }
-details.dfile > summary:hover .dopen { visibility: visible; }
+/* ↗ opens with my default app, ▾ asks ("Open with…"); always there, louder on hover. */
+.dopen-split { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: var(--r-sm); opacity: 0.6; }
+details.dfile > summary:hover .dopen-split, .dopen-split:focus-within { opacity: 1; }
+.dopen-split button.icon { width: 22px; height: 20px; line-height: 1; border: 0; border-radius: 0; }
+.dopen-split button.dopen-with { width: 16px; border-left: 1px solid var(--border); font-size: var(--fs-xs); }
+.dopen-split button.icon:hover { color: var(--accent); }
+/* "Open with…" dialog */
+.open-with .ow-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+.open-with .ow-app { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--r-sm); color: var(--fg); font-size: var(--fs-md); cursor: pointer; }
+.open-with .ow-app:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.open-with .ow-app:hover { background: var(--details-bg); }
+.open-with .ow-app.picked { border-color: var(--accent); background: var(--details-bg); }
+.open-with .ow-other { color: var(--muted); }
+.open-with .ow-name { flex: 1; }
 details.dfile > summary::-webkit-details-marker { display: none; }
 .drow { display: flex; gap: 8px; align-items: center; }
 .dwhy { font-size: var(--fs-xs); color: var(--muted); margin: 1px 0 0 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -473,15 +485,12 @@ table.usage-table { width: 100%; border-collapse: collapse; font-size: var(--fs-
 .usage .actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 .usage .actions button { padding: 4px 12px; border-radius: var(--r-sm); border: 1px solid var(--border); }
 
-/* Proposed commit and viewed files (Changes pane) */
+/* Proposed commit (Changes pane) */
 .commit-box { border: 1px solid var(--border-active); border-left: 3px solid var(--accent); border-radius: var(--r-md); padding: 6px 8px; margin-bottom: 12px; background: var(--details-bg); display: flex; flex-direction: column; gap: 5px; }
 .commit-box .row strong { font-size: var(--fs-base); }
 .commit-box .row button.primary { padding: 2px 12px; border-radius: var(--r-sm); }
 .commit-box .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .commit-box textarea.commit-msg { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: var(--fs-sm); resize: vertical; }
-details.dfile > summary .dviewed { display: inline-flex; align-items: center; flex: none; cursor: pointer; padding: 0 2px; }
-details.dfile.viewed { opacity: 0.55; }
-details.dfile.viewed > summary .dpath { text-decoration: line-through; text-decoration-color: var(--muted); }
 
 /* COCKPIT-7: the overview at a glance: headline, strip, then folded detail. */
 .ov-meta .ov-step { font-size: var(--fs-sm); font-weight: 500; color: var(--fg-2); }
