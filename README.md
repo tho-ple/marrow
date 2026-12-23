@@ -48,22 +48,11 @@ analytics. See [`src/core/privacy.ts`](src/core/privacy.ts) and
 ## Install
 
 You need **Windows 10/11**, **[Claude Code](https://code.claude.com)** installed and signed in
-(`claude` on your PATH), and **Node.js** on your PATH (the small hook that reports session status
-runs on it).
+(`claude` on your PATH), and **Node.js 22+** and **git** on your
+PATH.
 
-1. Download `Marrow-Setup-<version>.exe` from the
-   [latest release](https://github.com/tho-ple/marrow/releases/latest).
-2. Optional: check it against `SHA256SUMS.txt` with `certutil -hashfile Marrow-Setup-<version>.exe SHA256`.
-3. Run it. It installs for your user only and needs no admin rights. The installer isn't
-   code-signed yet, so Windows SmartScreen asks first: *More info → Run anyway*.
-4. Teach your Claude setup about Marrow: see [ONBOARDING.md](ONBOARDING.md).
-
-Uninstalling removes Marrow's hook from Claude's settings and keeps your data folder
-(`%APPDATA%\cockpit`). Installing a newer version over it keeps everything.
-
-## Run from source
-
-Needs Node.js 22+ as well.
+Marrow runs from its own source, so there is no installer: you clone it, and what you clone is
+yours to change.
 
 ```sh
 git clone https://github.com/tho-ple/marrow.git
@@ -76,14 +65,8 @@ Then teach your Claude setup about Marrow: open Claude Code in this folder and s
 *"follow ONBOARDING.md"*. It adds one import line to `~/.claude/CLAUDE.md` and the `/spec`
 skill, and nothing else ([details](ONBOARDING.md), including how to undo it).
 
-To build the installer yourself: `npm run installer` → `release/Marrow-Setup-<version>.exe`.
-
-## Releasing
-
-Bump `version` in `package.json`, move the *Unreleased* notes in `CHANGELOG.md` under the new
-version, commit, then `git tag v<version> && git push --tags`. The
-[Release workflow](.github/workflows/release.yml) tests, builds the installer on Windows and
-publishes it with its checksum and the changelog notes.
+To remove it, run `npx electron . --remove-hook` (takes Marrow's hook and status line out of Claude's
+settings) and delete the folder. Your data stays in `%APPDATA%\cockpit`.
 
 ## How it works
 
