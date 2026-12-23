@@ -48,8 +48,7 @@ analytics. See [`src/core/privacy.ts`](src/core/privacy.ts) and
 ## Install
 
 You need **Windows 10/11**, **[Claude Code](https://code.claude.com)** installed and signed in
-(`claude` on your PATH), and **Node.js 22+** and **git** on your
-PATH.
+(`claude` on your PATH), and **Node.js 22+** and **git** on your PATH.
 
 Marrow runs from its own source, so there is no installer: you clone it, and what you clone is
 yours to change.
@@ -64,6 +63,26 @@ npm start
 Then teach your Claude setup about Marrow: open Claude Code in this folder and say
 *"follow ONBOARDING.md"*. It adds one import line to `~/.claude/CLAUDE.md` and the `/spec`
 skill, and nothing else ([details](ONBOARDING.md), including how to undo it).
+
+### Make it yours: a marrow
+
+`npm start` runs the starter. `npm run birth` makes a *marrow* from it: a Marrow with its own
+source, its own history and no tie back, meant to drift while you use it.
+
+```sh
+npm run birth                                # into %LOCALAPPDATA%\Marrow, named after this PC
+npm run birth -- D:\my-marrow --name work    # or where and how you like
+```
+
+Start it from the Start menu. Edit its `source` folder, by hand or in a Claude session, and:
+
+- the change is typechecked, tested and built beside the running app;
+- if it only touches the window it appears in place, once you stop typing. Terminals and chats keep
+  running. Anything else waits for one click on *Restart to finish*;
+- a change that doesn't pass, load or start never replaces the version that works;
+- a click on the logo lists every change since birth, each with its diff and *Undo*.
+
+*Marrow (as born)* in the Start menu always opens the untouched starter on your data.
 
 To remove it, run `npx electron . --remove-hook` (takes Marrow's hook and status line out of Claude's
 settings) and delete the folder. Your data stays in `%APPDATA%\cockpit`.

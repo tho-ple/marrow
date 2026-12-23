@@ -17,6 +17,7 @@ const invokeNames = [
   'runStep', 'addCheck', 'toggleCheck', 'editSteps',
   'workflows', 'saveWorkflow', 'deleteWorkflow', 'runWorkflow', 'verifyWorkflow',
   'showErrorLog', 'ptyBacklog',
+  'marrow', 'marrowChanges', 'marrowDiff', 'marrowUndo', 'marrowRestart', 'openSource',
 ] as const;
 
 const api: Record<string, unknown> = Object.fromEntries(invokeNames.map((n) => [n, call(n)]));
@@ -26,6 +27,8 @@ api.resize = (tab: string, cols: number, rows: number) => ipcRenderer.send('resi
 api.watchDiff = (item: string | null) => ipcRenderer.send('watchDiff', item);
 api.exitAsked = () => ipcRenderer.send('exitAsked');
 api.exitAnswer = (ok: boolean) => ipcRenderer.send('exitAnswer', ok);
+api.windowUp = () => ipcRenderer.send('windowUp');
+api.swapReady = () => ipcRenderer.send('swapReady');
 api.zoom = (dir: number) => ipcRenderer.send('zoom', dir);
 api.reportError = (where: string, message: string, stack: string) => ipcRenderer.send('reportError', where, message, stack);
 

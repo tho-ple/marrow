@@ -6,12 +6,13 @@ import { $, api, h } from './dom';
 import { allSessions, entries, selectedItem, sessionsOf, type SessionEntry } from './entries';
 import { closeSessionEntry, docsChanged, expand, markCurrent, renderExplorer, setLast } from './explorer';
 import { palette } from './palette';
-import { CHANGES, Pane } from './pane';
+import { CHANGES, Pane, scrollBack, type PanePlace } from './pane';
+import { initMarrow, setMarrow, swapWhenQuiet, takePlace } from './marrow';
 import { fillIcons, icon } from './icons';
 import { initReminders } from './reminders';
 import { cardOf, itemOfTab, noteFocus, sessionOfTab, state } from './state';
-import { createTerm, disposeTerm, refitAll, replayTerm, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
-import { chatEvent, chatText, composer, createChat, disposeChat, focusChat, isChat } from './chat';
+import { createTerm, disposeTerm, dropEarly, refitAll, replayTerm, showTerm, termExited, termOptions, termSize, termText, writeTerm } from './terminals';
+import { chatEvent, chatScroll, chatScroller, chatText, composer, createChat, disposeChat, focusChat, isChat } from './chat';
 import { initShortcuts } from './shortcuts';
 import { confirmBox, toast } from './ui';
 import { dropTabDraft, moveTabDrafts, pruneDrafts, restoreChatDraft } from './drafts';
@@ -563,17 +564,70 @@ api.on((e: MainEvent) => {
     case 'error':
       errorToast(e.text, e.note);
       break;
+    case 'marrow':
+      setMarrow(e.view);
+      break;
+    case 'swap':
+      swapWhenQuiet(place);
+      break;
     case 'zoom':
       zoomed(e.factor);
       break;
   }
 });
 
+// ---------- a new page in place of this one (LIVE-3) ----------
+
+interface Place {
+  sel: typeof state.sel;
+  view: string | null;
+  lastTab: Array<[string, string]>;
+  focusOrder: string[];
+  pane: PanePlace | null;
+  chat: number | null;
+  /** The caret in the shown chat's composer. */
+  caret: [number, number] | null;
+}
+
+const composerOf = (tab: string | null) => (tab ? termsHost.querySelector<HTMLTextAreaElement>(`.chat[data-tab="${CSS.escape(tab)}"] .composer-input`) : null);
+
+function place(): Place {
+  const input = composerOf(state.view);
+  return {
+    sel: state.sel,
+    view: state.view,
+    lastTab: [...state.lastTab],
+    focusOrder: state.focusOrder,
+    pane: pane.place(),
+    chat: state.view ? chatScroll(state.view) : null,
+    caret: input && document.activeElement === input ? [input.selectionStart, input.selectionEnd] : null,
+  };
+}
+
+async function putBack(p: Place): Promise<void> {
+  for (const [item, tab] of p.lastTab) if (state.tabs.has(tab)) state.lastTab.set(item, tab);
+  state.focusOrder = p.focusOrder;
+  // The pane first, on its own: selecting the spec then finds it there and leaves it alone.
+  if (p.sel?.kind === 'item' && cardOf(p.sel.id)) await pane.show(p.sel.id);
+  select(p.sel);
+  if (p.view && state.tabs.has(p.view) && state.view !== p.view) {
+    showView(p.view);
+    render();
+  }
+  if (p.pane) await pane.putBack(p.pane);
+  const scroller = p.view && p.chat !== null ? chatScroller(p.view) : null;
+  // The chat goes to its end once it has loaded; after that, back to where I read.
+  if (scroller) setTimeout(() => scrollBack(scroller, p.chat!), 300);
+  const input = p.caret && composerOf(state.view);
+  if (input) requestAnimationFrame(() => requestAnimationFrame(() => (input.focus(), input.setSelectionRange(...p.caret!))));
+}
+
 fillIcons();
 initReminders(() => renderExplorer());
 initShortcuts();
 initShell();
 initFind();
+initMarrow();
 pruneDrafts();
 void initUsage();
 
@@ -582,13 +636,21 @@ void (async () => {
   state.board = await api.board();
   setLast(await api.lastSessions());
   for (const t of await api.tabs()) {
+    dropEarly(t.tab);
     addTab(t);
     if (t.ui !== 'chat') void replayTerm(t.tab);
+  }
+  const before = takePlace<Place>();
+  if (before) {
+    await putBack(before);
+    api.windowUp();
+    return;
   }
   // Start where it needs me: the first spec that asks; else nothing selected.
   const first = entries().find((x) => x.state === 'asks' && x.kind === 'item');
   if (first) select({ kind: 'item', id: first.id });
   else render();
+  api.windowUp();
 })();
 
 // For the e2e tests: a read-only window into the UI state.

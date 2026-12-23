@@ -51,3 +51,30 @@ test('Ctrl+K finds text inside artifacts and opens it there; what was said in a 
     await page.keyboard.press('Escape');
   }
 });
+
+test('a hit opens at its line, however slowly the work item loads (FIND-1)', async () => {
+  c = await launch({ items: [{ key: 'K-1', repo: 'shop', phase: 'work', docs: { 'spec.md': '# Spec\n', 'design.md': LONG } }], env: { COCKPIT_CHAT_STUB: '1' } });
+  const { page } = c;
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.keyboard.press('Control+k');
+  await page.fill('.palette-q', 'pelican');
+  const hit = page.locator('.palette-list .has-snip', { hasText: 'design.md' });
+  await expect(hit).toBeVisible();
+  // Every other load of the item is late, so what was asked first answers last.
+  await c.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as any)._invokeHandlers as Map<string, (...a: unknown[]) => Promise<unknown>>;
+    const real = handlers.get('paneDocs')!;
+    let n = 0;
+    handlers.set('paneDocs', async (...a) => {
+      const late = n++ % 2 === 1;
+      const r = await real(...a);
+      if (late) await new Promise((done) => setTimeout(done, 400));
+      return r;
+    });
+  });
+  await hit.click();
+  await expect(page.locator('.pane-content')).toContainText('The pelican strategy');
+  // Long enough for the late ones to have had their say.
+  await page.waitForTimeout(1200);
+  await expect(page.locator('.pane-content p', { hasText: 'pelican strategy' })).toBeInViewport();
+});

@@ -17,6 +17,7 @@ only makes visible what is already on disk (files, git, session status) and turn
 | `src/core/` | Pure logic: parsing specs and status, risk and secret checks, diffs, search, history, workflows. No Electron imports. Every file has a `*.test.ts` next to it. |
 | `src/main/` | Electron main process. `main.ts` wires IPC and file watching; `chat.ts` runs Claude chat sessions through the Agent SDK (pointed at your own `claude` binary); `ptys.ts` runs terminals through node-pty; `editor.ts` opens files in your editor. |
 | `src/renderer/` | The window. `renderer.ts` is the entry; `pane.ts` the spec view; `chat.ts` / `terminals.ts` the sessions; `sanitize.ts` makes all rendered markdown safe. |
+| `src/boot/boot.cjs` | Picks the version a marrow starts and falls back when one doesn't come up. Birth copies it out of the source, so no change can reach it. |
 | `src/shared/api.ts` | The typed IPC contract between main and renderer. |
 | `src/hook/` | A Claude Code hook (`cockpit-hook.js`): one tiny process per Claude event that writes the session's status file. Never fails, no network. |
 | `src/cli/` | `cockpit-cli.js`: the deterministic steps agents call (`context`, `log`, spec check), so tokens go to judgement only. |
@@ -48,6 +49,18 @@ Everything Marrow keeps is local:
    words what the call would do.
 4. When the agent writes or changes an md file, it appears as a new step in the glance.
 5. You comment, tick checks, choose what to commit. Comments go back to the session as a prompt.
+
+## A marrow changing itself
+
+`scripts/birth.mjs` lays out a home folder: `boot.cjs`, `source/` (a git repo without a remote),
+`versions/<tree hash>/` (one complete build each, plus `born`), `node_modules/` and `state.json`.
+
+`src/main/live.ts` watches `source/`. A change gets git's tree hash as its id, and is built,
+typechecked and tested on the Node inside Electron. The built files then decide
+(`swapKind` in `src/core/live.ts`): if main, preload, hook and CLI are byte for byte the same, only
+the page is loaded again from the new version; otherwise it waits for a restart. The page saves
+where you are (`place()` in `renderer.ts`), and has 10 s to say `windowUp` or the old one returns.
+A change is committed to the marrow's history only once it runs.
 
 ## Rules that keep it that way
 

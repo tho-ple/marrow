@@ -45,7 +45,7 @@ export function writeItem(projects: string, it: ItemFixture): string {
   return repo;
 }
 
-export async function launch(o: { items?: ItemFixture[]; env?: Record<string, string>; setup?: (data: string, projects: string) => void } = {}): Promise<Launched> {
+export async function launch(o: { items?: ItemFixture[]; /** A marrow's home (scripts/birth.mjs) instead of the repo's own build. */ home?: string; env?: Record<string, string>; setup?: (data: string, projects: string) => void } = {}): Promise<Launched> {
   const data = tmp('data');
   const projects = tmp('projects');
   const stubLog = path.join(data, 'stub-prompts.jsonl');
@@ -69,7 +69,7 @@ export async function launch(o: { items?: ItemFixture[]; env?: Record<string, st
     COCKPIT_NO_LIVENESS: '1',
     ...o.env,
   });
-  const app = await _electron.launch({ args: [ROOT], cwd: ROOT, env });
+  const app = await _electron.launch({ args: [o.home ?? ROOT], cwd: o.home ?? ROOT, env });
   const page = await app.firstWindow();
   await page.waitForSelector('.tree-body');
   return {

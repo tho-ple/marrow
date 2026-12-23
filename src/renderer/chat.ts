@@ -261,6 +261,13 @@ export function disposeChat(tab: string): void {
 
 export const isChat = (tab: string) => views.has(tab);
 
+/** Where a chat is scrolled to; null: at its end, where new messages keep it. */
+export function chatScroll(tab: string): number | null {
+  const s = views.get(tab)?.scroll;
+  return s && s.scrollHeight - s.scrollTop - s.clientHeight >= 80 ? s.scrollTop : null;
+}
+export const chatScroller = (tab: string): HTMLElement | null => views.get(tab)?.scroll ?? null;
+
 /** For the e2e tests: what the chat shows, as text. */
 export function chatText(tab: string): string {
   const v = views.get(tab);

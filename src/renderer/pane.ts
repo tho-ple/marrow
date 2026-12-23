@@ -72,6 +72,21 @@ const label = (key: string) => (key === OVERVIEW ? 'Overview' : key === CHANGES 
  * IDE-2: the editor area. The active spec's artifacts open as tabs (Overview, its docs,
  * Changes); the headline and strip sit above them in the glance bar.
  */
+export interface PanePlace {
+  item: string;
+  key: string;
+  open: string[];
+  layout: 'inline' | 'side';
+  scroll: number;
+  commit: string | null;
+}
+
+/** Scrolls to where it was; what loads late (diagrams, long chats) may only make room for it a moment later. */
+export function scrollBack(el: HTMLElement, top: number, until = Date.now() + 1500): void {
+  el.scrollTop = top;
+  if (Math.abs(el.scrollTop - top) > 1 && Date.now() < until) requestAnimationFrame(() => scrollBack(el, top, until));
+}
+
 export class Pane {
   readonly el: HTMLElement;
   private scroll = h('div.pane-scroll');
@@ -96,6 +111,7 @@ export class Pane {
   private open = new Map<string, string[]>();
   private comments = new KeptComments();
   private load = 0;
+  private showing: { item: string | null; done: Promise<void> } | null = null;
   private glanceLoad = 0;
   private whyTarget: HTMLElement | null = null;
   /** The diff scope I picked; null: Cockpit picks (the next commit when there is one). */
@@ -156,6 +172,27 @@ export class Pane {
     return this.mode === 'overview' ? OVERVIEW : this.mode === 'diff' ? CHANGES : this.rel;
   }
 
+  /** LIVE-3: what a new page needs to show the same: tabs, artifact, scroll, a message I typed. */
+  place(): PanePlace | null {
+    const key = this.current();
+    if (!this.item || !key) return null;
+    const c = this.commits.get(this.item);
+    return { item: this.item, key, open: this.open.get(this.item) ?? [], layout: this.diffLayout, scroll: this.scroll.scrollTop, commit: c?.edited ? c.msg.value : null };
+  }
+
+  async putBack(p: PanePlace): Promise<void> {
+    if (this.item !== p.item) return;
+    this.open.set(p.item, p.open);
+    this.diffLayout = p.layout;
+    await this.openArtifact(p.key);
+    const c = this.commits.get(p.item);
+    if (c && p.commit !== null) {
+      c.msg.value = p.commit;
+      c.edited = true;
+    }
+    scrollBack(this.scroll, p.scroll);
+  }
+
   /** The item's docs as last listed (for the explorer and Ctrl+K). */
   docList(): PaneDoc[] {
     return this.docs;
@@ -185,7 +222,17 @@ export class Pane {
 
   // ---------- which work item ----------
 
-  async show(item: string | null): Promise<void> {
+  /** Asked again for the item it is just opening, it waits for that: a jump that follows must not be undone by it. */
+  show(item: string | null): Promise<void> {
+    if (this.showing?.item === item) return this.showing.done;
+    const done = this.showNow(item).finally(() => {
+      if (this.showing?.done === done) this.showing = null;
+    });
+    this.showing = { item, done };
+    return done;
+  }
+
+  private async showNow(item: string | null): Promise<void> {
     if (item === this.item) {
       if (item) await this.syncPhase();
       return;
