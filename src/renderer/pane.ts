@@ -111,6 +111,7 @@ export class Pane {
   private open = new Map<string, string[]>();
   private comments = new KeptComments();
   private load = 0;
+  private showing: { item: string | null; done: Promise<void> } | null = null;
   private glanceLoad = 0;
   private whyTarget: HTMLElement | null = null;
   /** The diff scope I picked; null: Cockpit picks (the next commit when there is one). */
@@ -221,7 +222,17 @@ export class Pane {
 
   // ---------- which work item ----------
 
-  async show(item: string | null): Promise<void> {
+  /** Asked again for the item it is just opening, it waits for that: a jump that follows must not be undone by it. */
+  show(item: string | null): Promise<void> {
+    if (this.showing?.item === item) return this.showing.done;
+    const done = this.showNow(item).finally(() => {
+      if (this.showing?.done === done) this.showing = null;
+    });
+    this.showing = { item, done };
+    return done;
+  }
+
+  private async showNow(item: string | null): Promise<void> {
     if (item === this.item) {
       if (item) await this.syncPhase();
       return;

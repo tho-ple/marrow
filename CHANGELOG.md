@@ -18,6 +18,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 - A new item in a ticket's worktree (`shop-SHOP-42`) opens that ticket's item instead of making up
   a key like `SHOPSHOP42-1`.
+- A search hit inside a document could open at the top instead of at the match.
 - A repo opened through a short (8.3) Windows path, like `C:\Users\RUNNER~1\…`, was listed as
   its own worktree.
 - New Claude sessions start in auto mode by default.
