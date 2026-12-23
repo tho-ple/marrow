@@ -105,7 +105,7 @@ footer a { color: var(--muted); }
     <h1>The spec is the solution. The code is an artifact.</h1>
     <p class="lede">Marrow is a desktop workbench for spec-driven work with Claude Code. Everything the agent writes stays in one window, so you see in three seconds where work stands.</p>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/tho-ple/marrow/releases">Download for Windows</a>
+      <a class="btn primary" href="#install">Get started</a>
       <a class="btn secondary" href="https://github.com/tho-ple/marrow">View on GitHub</a>
     </div>
     <p class="meta">Free and open source. Needs Claude Code and Node.js.</p>
@@ -149,16 +149,14 @@ footer a { color: var(--muted); }
     <div class="wrap split">
       <div>
         <h2>Install</h2>
-        <p class="sub">Windows 10 or 11, <a href="https://code.claude.com">Claude Code</a> installed and signed in (<code>claude</code> on your PATH), and Node.js on your PATH.</p>
+        <p class="sub">Windows 10 or 11, <a href="https://code.claude.com">Claude Code</a> installed and signed in (<code>claude</code> on your PATH), and Node.js 22+ and git on your PATH. Marrow runs from its own source, so there is no installer: what you clone is yours to change.</p>
         <ol class="steps">
-          <li><strong>Download</strong> <code>Marrow-Setup-&lt;version&gt;.exe</code> from <a href="https://github.com/tho-ple/marrow/releases">Releases</a>.</li>
-          <li><strong>Optionally verify</strong> it against <code>SHA256SUMS.txt</code> with <code>certutil -hashfile … SHA256</code>.</li>
-          <li><strong>Run it.</strong> It installs for your user, no admin rights. It isn't code-signed yet, so SmartScreen asks: <em>More info → Run anyway</em>.</li>
+          <li><strong>Clone and start it</strong> with the four commands on this page.</li>
           <li><strong>Teach Claude about Marrow</strong> with <a href="https://github.com/tho-ple/marrow/blob/main/ONBOARDING.md">ONBOARDING.md</a>: one import line in <code>~/.claude/CLAUDE.md</code> and the <code>/spec</code> skill.</li>
         </ol>
       </div>
       <div>
-        <p class="label">Or run from source (Node.js 22+)</p>
+        <p class="label">Clone and start</p>
 <pre>git clone https://github.com/tho-ple/marrow.git
 cd marrow
 npm ci
