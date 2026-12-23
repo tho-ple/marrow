@@ -113,6 +113,15 @@ export interface Intake {
   /** What goes into ticket.md; null when there is no text. */
   ticket: string | null;
   fromJira: boolean;
+  /** The folder is this key's worktree and the item is there already: open it, make no second one. */
+  exists?: boolean;
+}
+
+/** The key a worktree folder is named after: "shop-SHOP-42". In lower case only when that item exists. */
+export function folderKey(repoName: string, existing: string[]): string | null {
+  const key = /(?:^|[-_ ])([A-Za-z][A-Za-z0-9]+-\d+)$/.exec(repoName)?.[1];
+  if (!key) return null;
+  return existing.find((k) => k.toLowerCase() === key.toLowerCase()) ?? (key === key.toUpperCase() ? key : null);
 }
 
 /** Key prefix from the repo folder: "cockpit" → "COCKPIT", "gym app" → "GYMAPP". */
@@ -151,9 +160,10 @@ export function planIntake(text: string, title: string, repoName: string, existi
   const isJira = /^[#[\s]*[A-Z][A-Z0-9]+-\d+\b/.test(top[0] ?? '') || top.some((l) => l.length < 80 && /(^|[\s/>›])[A-Z][A-Z0-9]+-\d+\]?\s*$/.test(l));
   const jira = isJira ? parseJira(raw) : null;
   if (jira) return { key: jira.key, title: title.trim() || jira.title, ticket: null, fromJira: true };
-  const key = nextKey(keyPrefix(repoName), existing);
+  const own = folderKey(repoName, existing);
+  const key = own ?? nextKey(keyPrefix(repoName), existing);
   const t = title.trim() || firstLine(raw).slice(0, 80) || key;
-  return { key, title: t, ticket: raw || null, fromJira: false };
+  return { key, title: t, ticket: raw || null, fromJira: false, ...(own && existing.includes(own) ? { exists: true } : {}) };
 }
 
 export function freeTicketMd(key: string, title: string, text: string, today: string): string {

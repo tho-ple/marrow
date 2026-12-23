@@ -8,12 +8,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 - Open-source groundwork: README, MIT license, contributing guide, security policy, code of
   conduct, CI on Windows, issue and PR templates, `npm run screenshot`.
+- `npm run birth`: a marrow, a Marrow with its own source and history that rebuilds itself while you
+  use it. Window changes appear in place, bad ones are taken back, and each change can be undone.
 
 ### Removed
 - The Windows installer and its release workflow. It shipped compiled files only, and Marrow is
   meant to run from its own source, so it can be changed while you use it.
 
 ### Fixed
+- A new item in a ticket's worktree (`shop-SHOP-42`) opens that ticket's item instead of making up
+  a key like `SHOPSHOP42-1`.
 - A repo opened through a short (8.3) Windows path, like `C:\Users\RUNNER~1\…`, was listed as
   its own worktree.
 - New Claude sessions start in auto mode by default.

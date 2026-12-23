@@ -112,6 +112,9 @@ export async function replayTerm(tab: string): Promise<void> {
   t.term.write(text, () => replaying.delete(tab));
 }
 
+/** Output that came before the page knew the terminal is in the backlog too: once is enough. */
+export const dropEarly = (tab: string): void => void early.delete(tab);
+
 export function showTerm(tab: string): void {
   for (const [id, t] of terms) t.el.classList.toggle('hidden', id !== tab);
   const t = terms.get(tab);

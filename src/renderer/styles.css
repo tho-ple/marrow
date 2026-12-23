@@ -102,6 +102,18 @@ button.link:hover { text-decoration: underline; }
 .bar button, .bar input, .crumb { -webkit-app-region: no-drag; app-region: no-drag; }
 .brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 650; margin-right: 6px; letter-spacing: 0.01em; user-select: none; }
 .brand-mark { width: 18px; height: 18px; flex: none; }
+.bar > button.brand { color: var(--fg); padding: 4px 6px; margin-left: -6px; }
+.bar > button.brand:disabled { opacity: 1; background: none; cursor: default; }
+/* COCKPIT-12: what this marrow is doing to itself, in one quiet line. */
+.bar > button.marrow-line { padding: 2px 8px; font-size: var(--fs-sm); }
+.bar > button.marrow-line[data-status='restart'] { color: var(--accent); }
+.bar > button.marrow-line[data-status='failed'] { color: var(--danger); }
+.mw-list { display: flex; flex-direction: column; margin: 10px 0; }
+.mw-change { border-top: 1px solid var(--border); }
+.mw-change > summary { display: flex; align-items: center; gap: 8px; padding: 7px 2px; cursor: pointer; }
+.mw-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mw-diff { max-height: 320px; overflow: auto; margin: 0 0 8px; padding: 8px 10px; border-radius: var(--r-md); background: var(--bg); font-family: var(--mono); font-size: var(--fs-sm); }
+.mw-note { color: var(--danger); overflow-wrap: anywhere; }
 .bar > button { padding: 4px 10px; border-radius: var(--r-row); color: var(--muted); white-space: nowrap; }
 .bar > button.icon-btn { padding: 0; }
 .bar > button:hover { background: var(--hover-bg); color: var(--fg); }

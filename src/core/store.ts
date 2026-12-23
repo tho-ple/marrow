@@ -768,6 +768,11 @@ export class Store {
   async intake(o: { text: string; title?: string; repo: string; branch: string; base: string }): Promise<{ ok: true; item: string; key: string } | { ok: false; error: string }> {
     const plan = planIntake(o.text, o.title ?? '', path.basename(o.repo), await this.keysIn(o.repo));
     const dir = workDir({ repo: o.repo, key: plan.key });
+    if (plan.exists) {
+      const open = this.registry.items.find((i) => !i.archivedAt && refId(i) === refId({ repo: o.repo, key: plan.key }));
+      if (open && !plan.ticket) return { ok: true, item: refId(open), key: plan.key };
+      if (open) return { ok: false, error: `This folder is the worktree of ${plan.key}. Open ${plan.key} and send it your text there.` };
+    }
     if ((await this.fs.readFile(path.join(dir, 'task.md'))) !== null) {
       return { ok: false, error: `${plan.key} already exists in this repo: it is on the board, or in the archive.` };
     }

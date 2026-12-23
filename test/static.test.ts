@@ -1,5 +1,4 @@
-import { execSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -21,26 +20,29 @@ const TELEMETRY = [
   /telemetry/,
 ];
 
+/** Every package that is there at runtime, read from the folders: a marrow has no npm (COCKPIT-12, D3). */
 function runtimePackages(): string[] {
-  // PRIV-1: the Agent SDK's peers (@anthropic-ai/sdk, zod, the MCP SDK) are left out on purpose
-  // (.npmrc): it loads none of them. npm ls reports them missing and exits non-zero; the list it
-  // prints is still complete, so read it and check every package that is there.
-  let out: string;
-  try {
-    out = execSync('npm ls --omit=dev --all --json', { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch (e) {
-    out = String((e as { stdout?: string }).stdout ?? '');
-    const problems = (JSON.parse(out) as { problems?: string[] }).problems ?? [];
-    expect(problems.filter((p) => !/^missing: (@anthropic-ai\/sdk|@modelcontextprotocol\/sdk|zod)@\S+, required by @anthropic-ai\/claude-agent-sdk@/.test(p))).toEqual([]);
-  }
   const names = new Set<string>();
-  const walk = (deps: Record<string, { dependencies?: Record<string, unknown> }> | undefined) => {
-    for (const [name, d] of Object.entries(deps ?? {})) {
-      names.add(name);
-      walk(d.dependencies as never);
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  const visit = (dir: string) => {
+    if (seen.has(dir)) return;
+    seen.add(dir);
+    const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as Record<'dependencies' | 'optionalDependencies' | 'peerDependencies', Record<string, string> | undefined>;
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) {
+      let at = dir;
+      while (!existsSync(path.join(at, 'node_modules', name, 'package.json')) && path.dirname(at) !== at) at = path.dirname(at);
+      const found = path.join(at, 'node_modules', name);
+      if (existsSync(path.join(found, 'package.json'))) {
+        names.add(name);
+        visit(found);
+      } else if (pkg.dependencies?.[name] && !pkg.optionalDependencies?.[name]) missing.push(name);
     }
   };
-  walk(JSON.parse(out).dependencies);
+  visit(ROOT);
+  // PRIV-1: the Agent SDK's peers (@anthropic-ai/sdk, zod, the MCP SDK) are left out on purpose
+  // (.npmrc): it loads none of them. Anything else must be there to be checked.
+  expect(missing).toEqual([]);
   return [...names];
 }
 

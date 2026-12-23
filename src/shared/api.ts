@@ -331,7 +331,28 @@ export type MainEvent =
   | { kind: 'confirm-exit'; text: string }
   /** Something failed; it is in errors.log. `note`: a whole sentence, shown as it is. */
   | { kind: 'error'; text: string; note?: boolean }
-  | { kind: 'zoom'; factor: number };
+  | { kind: 'zoom'; factor: number }
+  | { kind: 'marrow'; view: MarrowView }
+  /** LIVE-4: a changed window is ready; answer with swapReady once I am not in the middle of something. */
+  | { kind: 'swap' };
+
+/** This app as something that changes itself (COCKPIT-12). */
+export interface MarrowView {
+  name: string;
+  /** ISO time. */
+  born: string;
+  /** Started as the untouched starter: nothing is watched. */
+  asBorn: boolean;
+  source: string;
+  status: 'idle' | 'checking' | 'failed' | 'restart' | 'changed';
+  note: string | null;
+}
+
+export interface MarrowChange {
+  hash: string;
+  at: string;
+  text: string;
+}
 
 /** What the preload script exposes as `window.cockpit`. */
 export interface CockpitApi {
@@ -460,4 +481,18 @@ export interface CockpitApi {
   showErrorLog(): Promise<void>;
   /** What a terminal printed lately, for a window that had to reload. */
   ptyBacklog(tab: string): Promise<string>;
+
+  // this marrow (COCKPIT-12)
+  /** null: started from the repo, not a marrow. */
+  marrow(): Promise<MarrowView | null>;
+  /** Changes since birth, newest first. */
+  marrowChanges(): Promise<MarrowChange[]>;
+  marrowDiff(hash: string): Promise<string>;
+  marrowUndo(hash: string): Promise<{ ok: boolean; error?: string }>;
+  /** Restarts into the waiting version; gives the question to ask first when that would end something. */
+  marrowRestart(sure: boolean): Promise<string | null>;
+  openSource(): Promise<void>;
+  /** The page is up and works. */
+  windowUp(): void;
+  swapReady(): void;
 }

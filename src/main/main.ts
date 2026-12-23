@@ -65,6 +65,7 @@ import type { ChatHit, DocHit } from '../shared/api';
 import brandTheme from '../../assets/brand/xterm-theme.json';
 import { appName, editorApps, openInEditor } from './editor';
 import { claudeCommand, newTabId, pasteAndSubmit, shellCommand, spawnPty, which, type Pty } from './ptys';
+import { boot, Live } from './live';
 import { Chat, chatAvailable, sdkHistory, sdkQuery } from './chat';
 import { ErrorGate, errorText, formatEntry, writeEntry } from '../core/crashLog';
 import { exitQuestion, type Running } from '../core/exitQuestion';
@@ -299,6 +300,8 @@ let lastReload = 0;
 function watchRenderer(w: BrowserWindow): void {
   const wc = w.webContents;
   wc.on('did-start-loading', () => (rendererReady = false));
+  // SAFE-1: a new window that throws before it is up is not waited for.
+  wc.on('console-message', (e) => e.level === 'error' && /^Uncaught\b/.test(e.message) && swapTry?.(false));
   wc.on('did-finish-load', () => {
     rendererReady = true;
     if (errorNote) send({ kind: 'error', ...errorNote });
@@ -307,6 +310,7 @@ function watchRenderer(w: BrowserWindow): void {
   wc.on('render-process-gone', (_e, d) => {
     rendererReady = false;
     if (quitting || d.reason === 'clean-exit') return;
+    if (swapTry) return swapTry(false);
     report('window', `The window's page ended (${d.reason}, code ${d.exitCode}).`, false);
     if (Date.now() - lastReload > 60_000) {
       lastReload = Date.now();
@@ -324,6 +328,79 @@ function watchRenderer(w: BrowserWindow): void {
   });
   wc.on('preload-error', (_e, _p, err) => report('preload', err));
   w.on('unresponsive', () => report('window', 'The window does not respond.', false));
+}
+
+// ---------- this marrow (COCKPIT-12) ----------
+
+const UP_WAIT_MS = 10_000;
+/** A new window that is loading: told whether it came up. */
+let swapTry: ((ok: boolean) => void) | null = null;
+/** The page is asked to say when it can go; asked again if it had to load in between. */
+let swapAsked: (() => void) | null = null;
+
+const comesUp = (w: BrowserWindow, dir: string) =>
+  new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => swapTry?.(false), UP_WAIT_MS);
+    swapTry = (ok) => {
+      clearTimeout(timer);
+      swapTry = null;
+      resolve(ok);
+    };
+    // A file that isn't there rejects; so does a page that navigates again, which none does here.
+    w.loadFile(path.join(dir, 'index.html')).catch(() => swapTry?.(false));
+  });
+
+/** LIVE-2: only the page changes. Terminals and chats live in this process and don't notice. */
+async function swapWindow(dir: string, backTo: string): Promise<boolean> {
+  if (!win || win.isDestroyed()) return false;
+  await new Promise<void>((resolve) => {
+    swapAsked = resolve;
+    send({ kind: 'swap' });
+  });
+  if (!win || win.isDestroyed()) return false;
+  if (await comesUp(win, dir)) return true;
+  if (win && !win.isDestroyed()) await comesUp(win, backTo);
+  return false;
+}
+
+const live = boot
+  ? new Live(boot, {
+      changed: (view) => send({ kind: 'marrow', view }),
+      swap: swapWindow,
+    })
+  : null;
+let liveStarted = false;
+
+function registerMarrow(): void {
+  ipcMain.on('windowUp', () => {
+    swapTry?.(true);
+    if (swapAsked) send({ kind: 'swap' });
+    if (liveStarted) return;
+    liveStarted = true;
+    void live?.started().catch((e) => report('marrow', e));
+  });
+  ipcMain.on('swapReady', () => {
+    swapAsked?.();
+    swapAsked = null;
+  });
+  handle('marrow', () => live?.view() ?? null);
+  handle('marrowChanges', () => live?.changes() ?? []);
+  handle('marrowDiff', (hash: string) => live?.diff(String(hash)) ?? '');
+  handle('marrowUndo', (hash: string) => live?.undo(String(hash)) ?? { ok: false });
+  handle('marrowRestart', (sure: boolean) => {
+    const list = running();
+    const question = exitQuestion(list);
+    if (question && !sure) {
+      const shells = list.filter((r) => r.kind === 'shell').map((r) => r.name);
+      return shells.length ? `${question} These shells end for good: ${shells.join(', ')}.` : question;
+    }
+    if (!live?.takeNext()) return null;
+    // A test starts it again itself.
+    if (!testMode) app.relaunch();
+    quitNow();
+    return null;
+  });
+  handle('openSource', async () => void (live && (await shell.openPath(live.source))));
 }
 
 // ---------- Exit ----------
@@ -1762,11 +1839,13 @@ void ready.catch((e) => {
   app.exit(1);
 });
 registerIpc();
+registerMarrow();
 
 app.on('second-instance', showWindow);
 app.on('before-quit', () => {
   quitting = true;
   saveWindowState();
+  live?.close();
   if (app.isReady()) session.defaultSession.flushStorageData();
   for (const p of ptys.values()) if (p.alive) p.proc.kill();
   for (const c of chats.values()) c.chat.close();
