@@ -104,7 +104,7 @@ function guardNetwork(): void {
 
 // ---------- uninstall ----------
 
-// The uninstaller asks for this: Marrow's hook and status line leave Claude's settings, nothing else.
+// `electron . --remove-hook`, before deleting Marrow: its hook and status line leave Claude's settings, nothing else.
 const removeHookOnly = process.argv.includes('--remove-hook');
 if (removeHookOnly) {
   const file = process.env.COCKPIT_CLAUDE_SETTINGS ?? path.join(os.homedir(), '.claude', 'settings.json');

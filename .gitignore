@@ -6,7 +6,7 @@ test-results/
 playwright-report/
 # COCKPIT-3: the onboarding zip `npm run bundle` writes
 cockpit-*.zip
-# what `npm run installer` writes
+# installers built before Marrow ran from its own source
 release/
 # the brand kit as delivered; assets/brand/ is what the app uses
 marrow-brand-kit-*.zip
