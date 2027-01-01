@@ -38,15 +38,15 @@
     "screenshot": "node build.mjs && playwright test --config scripts/screenshot.config.ts"
   },
   "devDependencies": {
-    "@fontsource-variable/inter": "^5.3.0",
-    "@fontsource-variable/jetbrains-mono": "^5.3.0",
-    "@playwright/test": "1.65",
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@playwright/test": "1.66",
     "@types/dompurify": "^3.0.5",
-    "@types/node": "^26.6.11",
-    "electron": "^45.5.0",
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "dependencies": {
